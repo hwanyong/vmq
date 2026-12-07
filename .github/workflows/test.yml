@@ -27,6 +27,8 @@ jobs:
         run: zsh tests/peek.zsh
       - name: Target list (tests/targets.zsh)
         run: zsh tests/targets.zsh bin/vmq "$RUNNER_TEMP/targets"
+      - name: vmq-main session (tests/main.zsh)
+        run: zsh tests/main.zsh bin/vmq-main "$RUNNER_TEMP/main"
       - name: Queue lock (tests/lock.zsh)
         run: zsh tests/lock.zsh bin/vmq "$RUNNER_TEMP/lock"
       - name: Owners at once (tests/stress.zsh)
@@ -69,6 +71,8 @@ jobs:
         run: zsh tests/peek.zsh
       - name: Target list (tests/targets.zsh)
         run: zsh tests/targets.zsh bin/vmq "$(cygpath -u "$RUNNER_TEMP")/targets"
+      - name: vmq-main session (tests/main.zsh)
+        run: zsh tests/main.zsh bin/vmq-main "$(cygpath -u "$RUNNER_TEMP")/main"
       - name: Queue lock (tests/lock.zsh)
         run: zsh tests/lock.zsh bin/vmq "$(cygpath -u "$RUNNER_TEMP")/lock"
       - name: Owners at once (tests/stress.zsh)

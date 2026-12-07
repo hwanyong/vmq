@@ -4,8 +4,10 @@
 # When `claude agents --json` lists a live session (one with a pid) named vmq-main, this does not open another. Without
 # --if-absent it writes that session's id (what claude attach and claude stop take for a background session, else -), session
 # id, pid, status and cwd to stderr and exits 1; with --if-absent it exits 0 and prints nothing (the vmq mod starts it this way).
-# Otherwise it opens a background session in the vmq data folder ($VMQ_DATA, lib/paths.zsh),
-# prints claude --bg's output (the session id) and waits until the session is listed.
+# Otherwise, when `claude agents --json --all` lists an ended background session named vmq-main in the vmq data folder
+# ($VMQ_DATA, lib/paths.zsh), it resumes the latest one under the same id (`claude --bg --resume <sessionId>`, with no extra
+# flags or prompt so Claude Code wakes it with its saved options instead of starting a copy); when none exists, it opens a new
+# background session there. It prints claude --bg's stdout (the session id) and waits until the session is listed as live.
 # Several sessions can start at once and each run this. The check and the open happen under one lock ($VMQ_DATA/.vmq-main.flock,
 # an fcntl lock taken with zsystem flock), held until the new session is listed, so only one session is opened. The kernel
 # releases it when this process ends.
@@ -32,6 +34,19 @@ running() {
     || { print -u2 -- "vmq-main: could not read the output of claude agents --json with jq"; return 1 }
 }
 
+native() { if [[ $OSTYPE == (cygwin|msys)* ]]; then cygpath -w -- "$1"; else print -r -- "$1"; fi }
+
+# Full sessionId of the latest ended background session named vmq-main in the current folder ($data), or nothing
+resumable() {
+  local agents cwd real
+  cwd=$(native "$PWD") || return 1
+  real=$(native "${PWD:A}") || return 1
+  agents=$(claude agents --json --all) || { print -u2 -- "vmq-main: claude agents --json --all failed"; return 1 }
+  print -r -- "$agents" | jq -r --arg name $name --arg cwd "$cwd" --arg real "$real" \
+    '[ .[] | select(.name == $name and .pid == null and .kind == "background" and (.cwd == $cwd or .cwd == $real) and ((.sessionId // "") | test("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"))) ] | sort_by(.startedAt // 0) | last | .sessionId // empty' \
+    || { print -u2 -- "vmq-main: could not read the output of claude agents --json --all with jq"; return 1 }
+}
+
 mkdir -p "$data" || exit 1
 [[ -e $lock ]] || : >> "$lock" || exit 1
 # The kernel releases this fcntl lock when this process ends, on every exit path
@@ -44,16 +59,34 @@ if [[ -n $found ]]; then
   exit 1
 fi
 cd "$data" || exit 1
+saved=$(resumable) || exit 1
 # claude --bg refuses a folder Claude Code has not been told to trust ("Workspace not trusted. Run `claude` in <folder> once and
 # accept the trust prompt, then retry."). Trust is given by a person at that prompt, so the stderr line names the folder and
 # the command for the user.
-if ! out=$(claude --bg -n $name --permission-mode bypassPermissions \
-  "Follow the \"On start\" section of the vmq-main role in your system prompt. If your system prompt has no vmq-main role section, the vmq plugin is not loaded: do not take the role, and tell the user." 2>&1); then
-  if [[ $out == *(#i)not\ trusted* ]]; then
+errf=$(mktemp "${TMPDIR:-/tmp}/vmq-main.XXXXXX") || exit 1
+trap 'rm -f -- "$errf"' EXIT INT TERM
+if [[ -n $saved ]]; then
+  # Passing no other flags or prompt makes Claude Code wake this background session under its own id with its saved options
+  # (-n vmq-main, --permission-mode bypassPermissions) instead of starting a copy, and skip the "On start" prompt (VMQ-MAIN.md).
+  out=$(claude --bg --resume "$saved" </dev/null 2>"$errf")
+else
+  out=$(claude --bg -n $name --permission-mode bypassPermissions \
+    "Follow the \"On start\" section of the vmq-main role in your system prompt. If your system prompt has no vmq-main role section, the vmq plugin is not loaded: do not take the role, and tell the user." </dev/null 2>"$errf")
+fi
+rc=$?
+err=$(<"$errf")
+rm -f -- "$errf"
+if (( rc != 0 )); then
+  [[ -z $err ]] && err=$out
+  if [[ $err == *(#i)not\ trusted* ]]; then
     print -u2 -r -- "vmq-main: Claude Code does not trust $data yet. Run once in a terminal: cd \"$data\" && claude (accept the trust prompt, then quit), then /vmq-main"
   else
-    print -u2 -r -- "vmq-main: claude --bg failed: ${${out%%$'\n'*}:-no output}"
+    print -u2 -r -- "vmq-main: claude --bg failed: ${${err%%$'\n'*}:-no output}"
   fi
+  exit 1
+fi
+if [[ -n $saved && $err == *started\ a\ *copy\ as\ * ]]; then
+  print -u2 -r -- "vmq-main: could not resume $saved in place: ${${err%%$'\n'*}:-}"
   exit 1
 fi
 print -r -- "$out"

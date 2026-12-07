@@ -236,7 +236,7 @@ The first read after the mod loads only fills the list. After that, new verdicts
 
 `vmq-main` is one background session that watches the queue. The queue works without it. It writes reservations, tells a project's main session about turns that break them, warns about turns about to expire, and force-releases turns whose holding process is gone. Its role is `VMQ-MAIN.md`, which the mod adds to the system prompt of the session named `vmq-main` on every request, so it survives `/clear` and compaction.
 
-It opens automatically (`autoStartMain`), with `/vmq-main`, or with `vmq-main` in a shell. `bin/vmq-main` checks for a live `vmq-main` under a lock, so sessions starting together open one. It opens with name `vmq-main` (other sessions send to it by name), permission mode `bypassPermissions` (messages from sessions in another mode would wait for approval) and working folder `$VMQ_DATA`. If a second session gets the same name, the later one gets a warning in place of the role.
+It opens automatically (`autoStartMain`), with `/vmq-main`, or with `vmq-main` in a shell. `bin/vmq-main` checks under a lock so sessions starting together open one, and when an ended background `vmq-main` already exists in `$VMQ_DATA` it resumes the latest one under the same id instead of opening a new one. It opens with name `vmq-main` (other sessions send to it by name), permission mode `bypassPermissions` (messages from sessions in another mode would wait for approval) and working folder `$VMQ_DATA`. If a second session gets the same name, the later one gets a warning in place of the role.
 
 When the data folder is not trusted yet, `claude --bg` refuses it and `bin/vmq-main` writes one stderr line with the folder and the command to run ("Setup"). The mod keeps the last such line in `$VMQ_CACHE/vmq-main-failed.txt` and shows a toast only when the line is new, so the same failure is not shown in every session.
 
@@ -246,6 +246,7 @@ The tests make their own queue and target list under the folder you give.
 
 ```sh
 zsh tests/peek.zsh                                        # read check: 18 reads pass, 33 commands refused
+zsh tests/main.zsh bin/vmq-main "$TMPDIR/vmq-m"           # vmq-main open and resume (11 checks)
 zsh tests/stress.zsh bin/vmq "$TMPDIR/vmq-s" "$TMPDIR/vmq-s.out"   # 10 owners at once: at most 1 per target
 zsh tests/pair.zsh bin/vmq "$TMPDIR/vmq-p"                 # server+client pairs on one Mac (15 checks)
 zsh tests/keepalive.zsh bin/vmq "$TMPDIR/vmq-k"            # expiry with a live holding process (11 checks, about 2 min)

@@ -81,14 +81,13 @@ out=$("$M" --if-absent 2>"$D/err"); rc=$?
 check "2. live session with --if-absent exits 0 silently" '(( rc == 0 )) && [[ -z $out ]] && [[ ! -s "$D/err" ]] && [[ ! -e "$D/last-call" ]]'
 
 # 3. Retired background sessions: pick latest in VMQ_DATA, resume with no extra flags or prompt
-cat > "$D/agents.json" <<EOF
-[
-  {"id":"aaaaaaaa","sessionId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","name":"vmq-main","pid":null,"kind":"background","startedAt":100,"state":"done","cwd":"$data_cwd"},
-  {"id":"bbbbbbbb","sessionId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","name":"vmq-main","pid":null,"kind":"background","startedAt":200,"state":"done","cwd":"$data_cwd"},
-  {"id":"cccccccc","sessionId":"cccccccc-cccc-cccc-cccc-cccccccccccc","name":"vmq-main","pid":null,"kind":"background","startedAt":300,"state":"done","cwd":"/other/folder"},
-  {"id":"dddddddd","sessionId":"dddddddd-dddd-dddd-dddd-dddddddddddd","name":"vmq-main","pid":null,"kind":"interactive","startedAt":400,"state":"done","cwd":"$data_cwd"}
-]
-EOF
+# jq --arg quotes the folder, so a Windows path (D:\a\...) stays valid JSON
+jq -n --arg cwd "$data_cwd" '[
+  {id:"aaaaaaaa",sessionId:"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",name:"vmq-main",pid:null,kind:"background",startedAt:100,state:"done",cwd:$cwd},
+  {id:"bbbbbbbb",sessionId:"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",name:"vmq-main",pid:null,kind:"background",startedAt:200,state:"done",cwd:$cwd},
+  {id:"cccccccc",sessionId:"cccccccc-cccc-cccc-cccc-cccccccccccc",name:"vmq-main",pid:null,kind:"background",startedAt:300,state:"done",cwd:"/other/folder"},
+  {id:"dddddddd",sessionId:"dddddddd-dddd-dddd-dddd-dddddddddddd",name:"vmq-main",pid:null,kind:"interactive",startedAt:400,state:"done",cwd:$cwd}
+]' > "$D/agents.json"
 rm -f "$D/last-call"
 out=$("$M" --if-absent 2>"$D/err"); rc=$?
 expected_call=$'--bg\n--resume\nbbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
@@ -102,12 +101,10 @@ out=$(MOCK_FORCE_COPY=1 "$M" 2>"$D/err"); rc=$?
 check "3b. started-a-copy note from --resume is rejected" '(( rc == 1 )) && grep -q "could not resume" "$D/err"'
 
 # 4. Only ineligible ended sessions exist -> opens a new background session
-cat > "$D/agents.json" <<EOF
-[
-  {"id":"cccccccc","sessionId":"cccccccc-cccc-cccc-cccc-cccccccccccc","name":"vmq-main","pid":null,"kind":"background","startedAt":300,"state":"done","cwd":"/other/folder"},
-  {"id":"dddddddd","sessionId":"dddddddd-dddd-dddd-dddd-dddddddddddd","name":"vmq-main","pid":null,"kind":"interactive","startedAt":400,"state":"done","cwd":"$data_cwd"}
-]
-EOF
+jq -n --arg cwd "$data_cwd" '[
+  {id:"cccccccc",sessionId:"cccccccc-cccc-cccc-cccc-cccccccccccc",name:"vmq-main",pid:null,kind:"background",startedAt:300,state:"done",cwd:"/other/folder"},
+  {id:"dddddddd",sessionId:"dddddddd-dddd-dddd-dddd-dddddddddddd",name:"vmq-main",pid:null,kind:"interactive",startedAt:400,state:"done",cwd:$cwd}
+]' > "$D/agents.json"
 rm -f "$D/last-call"
 out=$("$M" 2>"$D/err"); rc=$?
 check "4. ineligible ended sessions cause fresh start" '(( rc == 0 )) && [[ $out == 11111111 ]] && ! grep -qx -- "--resume" "$D/last-call" && (( $(jq "length" "$D/agents.json") == 3 ))'

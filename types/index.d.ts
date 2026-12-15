@@ -1,6 +1,7 @@
 // One verdict. violation: the turn breaks a line of reservations.tsv. dead: the turn holds targets but no process holds it.
 // expiring: a turn that holds targets has 300 s or less left before its lease expires (when not dead).
-// unknown: the owner has no session id, so the project is not known (README "Reservations").
+// unknown: the owning session is not found (the turn has no session and its owner holds no session id, or that session is not
+// listed by claude agents), so the project is not known (README "Reservations").
 // key tells one verdict from another, so it holds no value that changes with time (violation: the reservation line's kind,
 // targets and project path; dead: `dead`; expiring: `expiring`). text is for display; the text of dead and expiring holds a time.
 export type Verdict = { kind: 'violation' | 'dead' | 'expiring' | 'unknown'; key: string; text: string }

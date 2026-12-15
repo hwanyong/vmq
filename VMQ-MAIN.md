@@ -31,7 +31,7 @@ Address the other session by its name both when sending and when replying. The `
 
 1. Reads `vmq status` and the queue log `$VMQ_DATA/queue/log` and reports who holds and who waits for each target.
 2. Writes reservations and priorities into `$VMQ_DATA/reservations.tsv` (format: README "Reservations") when the user or a project's main session asks. When reservations overlap, ask the user.
-3. When a turn breaks a reservation (another project holds or waits for a reserved target), tells the main session of the project that made the turn to release it or change its request. The owner of a turn is a `CLAUDE_CODE_SESSION_ID`; `claude agents --json --all` gives that session's name and working folder.
+3. When a turn breaks a reservation (another project holds or waits for a reserved target), tells the main session of the project that made the turn to release it or change its request. The owner of a turn is a `CLAUDE_CODE_SESSION_ID`, or a name set with `VM_QUEUE_OWNER`; the turn's `session` in `vmq status --json` is the session id in both cases (`null` outside Claude Code). `claude agents --json --all` gives that session's name and working folder.
 4. The mod checks every 30 seconds (README "The mod"). Do not create a scheduled check of your own.
 
 Read when needed: README "Rules", "status --json" and "Reservations", the target list `$VMQ_DATA/resources.tsv`, `vmq ended <target>`, the queue log.

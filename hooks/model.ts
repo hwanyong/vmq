@@ -5,6 +5,8 @@ type VmqRequest = {
   key: string
   seq: number
   owner: string
+  // CLAUDE_CODE_SESSION_ID of the shell that registered the turn; null outside Claude Code.
+  session: string | null
   label: string
   targets: string[]
   held: string[]
@@ -24,6 +26,9 @@ export type Agent = { sessionId?: string; name?: string | null; cwd?: string; st
 type Rule = { kind: 'only' | 'max'; targets: string[]; path: string; limit: number; start: number; end: number; text: string }
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/
+// Statuses of a session that has not finished its reply: busy (running) and waiting (stopped at a permission prompt; the reply
+// goes on once the user answers it).
+const REPLYING = new Set(['busy', 'waiting'])
 const WORKTREE_PART = /\/\.claude\/worktrees\/.*$/
 // A turn that holds targets, has no live process and has been idle this many seconds is judged to have no process.
 // A turn that short commands take in turn is refreshed every few seconds, so it is not caught.
@@ -59,14 +64,17 @@ const parseRules = (text: string): { rules: Rule[]; badLines: number } => {
 
 const overlaps = (a: readonly string[], b: readonly string[]) => a.some(name => b.includes(name))
 
-// isBusy: is the owning session's status busy. undefined when the owning session is not found (no UUID, or not in agents).
-type Owned = { request: VmqRequest; session: string; cwd: string | undefined; isBusy: boolean | undefined }
+// isReplying: is the owning session's status in REPLYING. undefined when the owning session is not found (no session id, or
+// not in agents).
+type Owned = { request: VmqRequest; session: string; cwd: string | undefined; isReplying: boolean | undefined }
 
+// The owning session is the turn's session field. A turn written before that field, or by a shell that had no
+// CLAUDE_CODE_SESSION_ID (a Doghoodie tab, whose owner is the session id), is found by the UUID in its owner.
 const ownerOf = (request: VmqRequest, agents: readonly Agent[]): Owned => {
-  const id = request.owner.match(UUID)?.[0]
+  const id = request.session ?? request.owner.match(UUID)?.[0]
   const agent = id ? agents.find(one => one.sessionId == id) : undefined
   const session = agent?.name ?? (id ? id.slice(0, 8) : request.owner)
-  return { request, session, cwd: agent?.cwd, isBusy: agent ? agent.status == 'busy' : undefined }
+  return { request, session, cwd: agent?.cwd, isReplying: agent ? REPLYING.has(agent.status ?? '') : undefined }
 }
 
 // A value naming one reservation line. The start, end and reason columns are left out.
@@ -93,11 +101,14 @@ const maxVerdicts = (rule: Rule, owned: readonly Owned[]): Map<string, Verdict> 
   return verdicts
 }
 
-// While the owning session is busy, the turn is not judged to have no process: a session that refreshes its turn with each short
-// command has no live process between commands, so the process condition alone gave false verdicts. When the owning session is
-// not found, the process condition alone is used. idle, waiting and null are not busy.
-const isDead = ({ request, isBusy }: Owned) =>
-  isBusy != true && request.held.length > 0 && request.alive.length == 0 && request.expiry.basis == 'lease' && request.expiry.since > DEAD_AFTER
+// While the owning session has not finished its reply, the turn is not judged to have no process: a session that refreshes its
+// turn with each short command has no live process between commands, so the process condition alone gave false verdicts. That
+// includes a session waiting at a permission prompt for its next command on the target (seq 6470, 2026-12-13: owner
+// VM_QUEUE_OWNER=k618-linux, the session waiting to approve a command that starts the held VM). Such a turn still expires by
+// the lease, and isExpiring announces it. When the owning session is not found, the process condition alone is used. idle and null
+// are not replying.
+const isDead = ({ request, isReplying }: Owned) =>
+  isReplying != true && request.held.length > 0 && request.alive.length == 0 && request.expiry.basis == 'lease' && request.expiry.since > DEAD_AFTER
 
 // A turn holding targets is within EXPIRING_WITHIN seconds of its lease expiry. The holdMax basis is not looked at: meanwhile
 // vmq_purge touches the turn files (lib/vmq.zsh), and once the limit passes the basis becomes lease and the turn is removed

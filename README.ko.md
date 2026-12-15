@@ -195,7 +195,7 @@ vmq_require TestServer || exit 1
 | `now` · `lease` · `holdMax` · `starve` | 판정한 시각(epoch 초)과 상한(초) |
 | `owner` | 부른 쪽의 소유자, 없으면 `null` |
 | `targets[]` | 대상마다 `name` · `host` · `roles[]` · `os`(`-` 이면 `null`) · `holder`(키 또는 `null`) · `assigned` · `reserved` · `waiting[]` |
-| `requests[]` | 준 대상에 파일이 있는 차례마다 `key`(`<일련번호>-<소유자>`) · `seq` · `owner` · `isMine` · `label` · `need[]` · `targets[]` · `held[]` · `assigned[]` · `created` · `active` · `procs[]` · `alive[]` · `expiry` |
+| `requests[]` | 준 대상에 파일이 있는 차례마다 `key`(`<일련번호>-<소유자>`) · `seq` · `owner` · `session`(차례를 등록한 셸의 `CLAUDE_CODE_SESSION_ID`, Claude Code 밖이면 `null`) · `isMine` · `label` · `need[]` · `targets[]` · `held[]` · `assigned[]` · `created` · `active` · `procs[]` · `alive[]` · `expiry` |
 | `expiry` | `basis` 가 `holdMax`(쥔 프로세스가 살아 있어 `active` 에서 `holdMax` 초에 만료) 또는 `lease`(마지막 활동에서 `lease` 초에 만료), `seconds` 는 남은 초, `since` 는 그 기준에서 지난 초 |
 
 ## 예약
@@ -211,7 +211,7 @@ vmq_require TestServer || exit 1
 | 5 시작 · 6 끝 | UTC 의 ISO 8601(`2026-11-11T15:00Z`). 끝이 지난 줄은 `vmq-main` 이 지웁니다 |
 | 7 근거 | 누가 언제 정했나 |
 
-세션 id 가 없는 소유자(`VM_QUEUE_OWNER=build-1`)는 프로젝트를 알 수 없어 판정하지 않습니다.
+Claude Code 밖에서 등록한 차례(`CLAUDE_CODE_SESSION_ID` 가 없는 셸, 예: cron 작업의 `VM_QUEUE_OWNER=build-1`)는 세션이 없어 프로젝트를 알 수 없으므로 판정하지 않습니다. Claude Code 세션 안에서 `VM_QUEUE_OWNER` 로 등록한 차례는 `session` 으로 그 세션에 속합니다.
 
 ## mod
 
@@ -227,7 +227,7 @@ mod 는 30초마다 `vmq status --json` · `claude agents --json --all` · `rese
 | 판정 | 조건 |
 |---|---|
 | `violation` | `only` 줄의 대상을 그 프로젝트 밖 세션이 잡거나 기다림, 또는 `max` 줄의 상한을 넘음(일련번호 순으로 뒤쪽 차례) |
-| `dead` | 대상을 잡았고, 살아 있는 쥔 프로세스가 없고, 기준이 `lease` 이고, 120초 넘게 활동이 없고, 주인 세션이 busy 가 아님 |
+| `dead` | 대상을 잡았고, 살아 있는 쥔 프로세스가 없고, 기준이 `lease` 이고, 120초 넘게 활동이 없고, 주인 세션(`session`, 없으면 `owner` 안의 UUID)이 busy 도 아니고 권한 프롬프트를 기다리는 중도 아님 |
 | `expiring` | 대상을 잡았고, 기준이 `lease` 이고, 300초 이하로 남았고, `dead` 가 아님 |
 
 mod 를 로드한 뒤 첫 읽기는 목록만 채웁니다. 그 뒤 새 판정은 toast 로 보이고, 이름이 `vmq-main` 인 세션에서는 `[vmq]` 프롬프트로 모델에도 넘깁니다. 그 프롬프트에는 mod 가 만든 값(판정 종류 · 일련번호)만 넣습니다. 설명 · 세션 이름 · 예약 근거는 다른 세션이 적은 글이라, 넣으면 `vmq force-release` 를 실행할 수 있는 `vmq-main` 에 지시로 들어가기 때문입니다.

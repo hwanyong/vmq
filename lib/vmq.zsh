@@ -15,7 +15,8 @@
 # (`Server2+Client2`): that candidate is taken only when all its targets are free. When a joined part is a role
 # (`@server+@client`), only targets on the same Mac (second column of resources.tsv) are joined, for a server and a client
 # that must pair on one Mac. Of the candidates, the one free first is given.
-# Turn file: $VMQ_DIR/<candidate>/<10-digit sequence>-<owner>, the same content under each candidate. Lines: owner, label,
+# Turn file: $VMQ_DIR/<candidate>/<10-digit sequence>-<owner>, the same content under each candidate. Lines: owner, session
+# (CLAUDE_CODE_SESSION_ID of the shell that registered the turn, absent outside Claude Code; every rewrite keeps it), label,
 # created, need (groups space-separated, candidates comma-separated, targets in a candidate joined with +), held (the targets
 # taken, once taken), active (time of the last control command or vmq_keepalive), procs (the processes that called that
 # control command, `<PID>@<start time>` space-separated). On taking, the files of the candidates not taken are removed.
@@ -287,12 +288,14 @@ vmq_field() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -1 }
 # Is the word in the space-separated list: vmq_has <list> <word>
 vmq_has() { [[ " $1 " == *" $2 "* ]] }
 
-# Writes a turn file again: vmq_write <file> <owner> <label> <created> <need> [held] [active] [procs] [chain]
+# Writes a turn file again: vmq_write <file> <owner> <session> <label> <created> <need> [held] [active] [procs] [chain]
+# session is empty outside Claude Code. With VM_QUEUE_OWNER set the owner is a name, so session is what ties the turn to the
+# session that made it (the mod reads it from vmq status --json to judge the turn against that session's state and project).
 # chain is the `<PID>@<start time>` of the chain shell that holds this turn (vmq_chain_mark). A turn whose chain ended
 # (vmq_chain_ended) is not handed even to the same owner's acquire or run (register in bin/vmq), and the same owner's reads do
 # not write its time (vmq_sync).
 vmq_write() {
-  print -l "owner=$2" "label=$3" "created=$4" "need=$5" ${6:+"held=$6"} ${7:+"active=$7"} ${8:+"procs=$8"} ${9:+"chain=$9"} > "$1"
+  print -l "owner=$2" ${3:+"session=$3"} "label=$4" "created=$5" "need=$6" ${7:+"held=$7"} ${8:+"active=$8"} ${9:+"procs=$9"} ${10:+"chain=${10}"} > "$1"
 }
 
 # A value naming one process, `<PID>@<start time>`: vmq_proc_id <PID>. 1 when there is no such process. The start time is kept
@@ -474,7 +477,7 @@ vmq_scan() {
     for vm in ${=Q_vms[$k]}; do
       f="$VMQ_DIR/$vm/$k"
       m=$(zstat +mtime -- $f)
-      vmq_write $f "$(vmq_field $f owner)" "$(vmq_field $f label)" "$(vmq_field $f created)" "${Q_need[$k]}" "${Q_held[$k]}"
+      vmq_write $f "$(vmq_field $f owner)" "$(vmq_field $f session)" "$(vmq_field $f label)" "$(vmq_field $f created)" "${Q_need[$k]}" "${Q_held[$k]}"
       touch -t $(strftime '%Y%m%d%H%M.%S' $m) -- $f
     done
   done
@@ -524,10 +527,10 @@ vmq_commit() {
   local k=$1 vm f
   [[ -n $k && -z ${Q_held[$k]:-} && -n ${Q_alloc[$k]:-} ]] || return 1
   f=${Q_file[$k]}
-  local o=$(vmq_field $f owner) l=$(vmq_field $f label) c=$(vmq_field $f created)
+  local o=$(vmq_field $f owner) s=$(vmq_field $f session) l=$(vmq_field $f label) c=$(vmq_field $f created)
   for vm in ${=Q_vms[$k]}; do
     if vmq_has "${Q_alloc[$k]}" $vm; then
-      vmq_write "$VMQ_DIR/$vm/$k" $o "$l" $c "${Q_need[$k]}" "${Q_alloc[$k]}"
+      vmq_write "$VMQ_DIR/$vm/$k" $o "$s" "$l" $c "${Q_need[$k]}" "${Q_alloc[$k]}"
     else
       rm -f -- "$VMQ_DIR/$vm/$k"
     fi
@@ -631,7 +634,7 @@ vmq_attach() {
   vmq_has "$procs" $me || procs="${procs:+$procs }$me"
   for vm in ${=Q_vms[$k]}; do
     f="$VMQ_DIR/$vm/$k"
-    vmq_write $f "$(vmq_field $f owner)" "$(vmq_field $f label)" "$(vmq_field $f created)" "$(vmq_field $f need)" "$(vmq_field $f held)" $EPOCHSECONDS "$procs" "$(vmq_field $f chain)"
+    vmq_write $f "$(vmq_field $f owner)" "$(vmq_field $f session)" "$(vmq_field $f label)" "$(vmq_field $f created)" "$(vmq_field $f need)" "$(vmq_field $f held)" $EPOCHSECONDS "$procs" "$(vmq_field $f chain)"
   done
 }
 
@@ -653,7 +656,7 @@ vmq_chain_mark() {
       ok=1
       for vm in ${=Q_vms[$REPLY]}; do
         f="$VMQ_DIR/$vm/$REPLY"
-        vmq_write $f "$(vmq_field $f owner)" "$(vmq_field $f label)" "$(vmq_field $f created)" "$(vmq_field $f need)" "$(vmq_field $f held)" $EPOCHSECONDS "$(vmq_field $f procs)" $chain
+        vmq_write $f "$(vmq_field $f owner)" "$(vmq_field $f session)" "$(vmq_field $f label)" "$(vmq_field $f created)" "$(vmq_field $f need)" "$(vmq_field $f held)" $EPOCHSECONDS "$(vmq_field $f procs)" $chain
       done
       vmq_log "chain $owner ${Q_vms[$REPLY]} $chain"
     fi
@@ -707,7 +710,7 @@ vmq_keepalive() {
     else
       for vm in ${=Q_vms[$REPLY]}; do
         f="$VMQ_DIR/$vm/$REPLY"
-        vmq_write $f "$(vmq_field $f owner)" "$(vmq_field $f label)" "$(vmq_field $f created)" "$(vmq_field $f need)" "$(vmq_field $f held)" $EPOCHSECONDS "$(vmq_field $f procs)" "$(vmq_field $f chain)"
+        vmq_write $f "$(vmq_field $f owner)" "$(vmq_field $f session)" "$(vmq_field $f label)" "$(vmq_field $f created)" "$(vmq_field $f need)" "$(vmq_field $f held)" $EPOCHSECONDS "$(vmq_field $f procs)" "$(vmq_field $f chain)"
       done
     fi
   } always { vmq_unlock }

@@ -195,7 +195,7 @@ vmq_require TestServer || exit 1
 | `now` · `lease` · `holdMax` · `starve` | Time of the judgement (epoch seconds) and the limits in seconds |
 | `owner` | The caller's owner, or `null` |
 | `targets[]` | Per target: `name`, `host`, `roles[]`, `os` (`null` for `-`), `holder` (key or `null`), `assigned`, `reserved`, `waiting[]` |
-| `requests[]` | Per turn with a file on the given targets: `key` (`<sequence>-<owner>`), `seq`, `owner`, `isMine`, `label`, `need[]`, `targets[]`, `held[]`, `assigned[]`, `created`, `active`, `procs[]`, `alive[]`, `expiry` |
+| `requests[]` | Per turn with a file on the given targets: `key` (`<sequence>-<owner>`), `seq`, `owner`, `session` (the `CLAUDE_CODE_SESSION_ID` of the shell that registered the turn, `null` outside Claude Code), `isMine`, `label`, `need[]`, `targets[]`, `held[]`, `assigned[]`, `created`, `active`, `procs[]`, `alive[]`, `expiry` |
 | `expiry` | `basis` `holdMax` (a holding process is alive; expires `holdMax` seconds after `active`) or `lease` (expires `lease` seconds after the last activity); `seconds` left; `since` seconds since that start |
 
 ## Reservations
@@ -211,7 +211,7 @@ vmq_require TestServer || exit 1
 | 5 start · 6 end | UTC ISO 8601 (`2026-11-11T15:00Z`). `vmq-main` removes a line past its end |
 | 7 reason | Who set it and when |
 
-An owner without a session id (`VM_QUEUE_OWNER=build-1`) has no project, so its turns are not judged.
+A turn registered outside Claude Code (no `CLAUDE_CODE_SESSION_ID`, such as `VM_QUEUE_OWNER=build-1` in a cron job) has no session, so it has no project and is not judged. A turn registered with `VM_QUEUE_OWNER` inside a Claude Code session belongs to that session through `session`.
 
 ## The mod
 
@@ -227,7 +227,7 @@ Every 30 s the mod reads `vmq status --json`, `claude agents --json --all` and `
 | Verdict | When |
 |---|---|
 | `violation` | An `only` line's targets held or waited for by a session outside its project, or a `max` line's limit passed (later turns in sequence order) |
-| `dead` | Holds targets, no live holding process, basis `lease`, idle over 120 s, and the owning session is not busy |
+| `dead` | Holds targets, no live holding process, basis `lease`, idle over 120 s, and the owning session (`session`, else the UUID in `owner`) is neither busy nor waiting at a permission prompt |
 | `expiring` | Holds targets, basis `lease`, 300 s or less left, not `dead` |
 
 The first read after the mod loads only fills the list. After that, new verdicts show a toast, and in the session named `vmq-main` they are also sent to the model as a `[vmq]` prompt. That prompt holds only values the mod makes (verdict kind, sequence number): labels, session names and reservation reasons are written by other sessions and would otherwise reach `vmq-main`, which may run `vmq force-release`, as instructions.

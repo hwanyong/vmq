@@ -19,7 +19,9 @@
 # (CLAUDE_CODE_SESSION_ID of the shell that registered the turn, absent outside Claude Code; every rewrite keeps it), label,
 # created, need (groups space-separated, candidates comma-separated, targets in a candidate joined with +), held (the targets
 # taken, once taken), active (time of the last control command or vmq_keepalive), procs (the processes that called that
-# control command, `<PID>@<start time>` space-separated). On taking, the files of the candidates not taken are removed.
+# control command, `<PID>@<start time>` space-separated), chain (vmq_chain_mark), waiter (the process of the acquire or run that
+# made or last changed the request while it waits, `<PID>@<start time>`; register in bin/vmq refuses another command of the same
+# owner a change while it is alive, and taking the turn drops it). On taking, the files of the candidates not taken are removed.
 # The file's modification time is the last activity.
 #
 # Assignment (vmq_plan): targets of held turns are set aside first, then waiting turns are read in sequence order, and for
@@ -288,14 +290,16 @@ vmq_field() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -1 }
 # Is the word in the space-separated list: vmq_has <list> <word>
 vmq_has() { [[ " $1 " == *" $2 "* ]] }
 
-# Writes a turn file again: vmq_write <file> <owner> <session> <label> <created> <need> [held] [active] [procs] [chain]
+# Writes a turn file again: vmq_write <file> <owner> <session> <label> <created> <need> [held] [active] [procs] [chain] [waiter]
+# waiter is written only by register (bin/vmq) for a waiting request; the other rewrites are of held turns or of the oldest
+# format, so they leave it out.
 # session is empty outside Claude Code. With VM_QUEUE_OWNER set the owner is a name, so session is what ties the turn to the
 # session that made it (the mod reads it from vmq status --json to judge the turn against that session's state and project).
 # chain is the `<PID>@<start time>` of the chain shell that holds this turn (vmq_chain_mark). A turn whose chain ended
 # (vmq_chain_ended) is not handed even to the same owner's acquire or run (register in bin/vmq), and the same owner's reads do
 # not write its time (vmq_sync).
 vmq_write() {
-  print -l "owner=$2" ${3:+"session=$3"} "label=$4" "created=$5" "need=$6" ${7:+"held=$7"} ${8:+"active=$8"} ${9:+"procs=$9"} ${10:+"chain=${10}"} > "$1"
+  print -l "owner=$2" ${3:+"session=$3"} "label=$4" "created=$5" "need=$6" ${7:+"held=$7"} ${8:+"active=$8"} ${9:+"procs=$9"} ${10:+"chain=${10}"} ${11:+"waiter=${11}"} > "$1"
 }
 
 # A value naming one process, `<PID>@<start time>`: vmq_proc_id <PID>. 1 when there is no such process. The start time is kept

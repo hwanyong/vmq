@@ -176,7 +176,7 @@ vmq_require TestServer || exit 1
 | Item | Rule |
 |---|---|
 | Turn | Commands that change a target (start, stop, snapshot, restore, install, drive the screen, capture the screen, run tests) run only for the owner that holds its turn. The project tool calls `vmq_require <target>…` before each and exits 1 when refused |
-| Request | One request per owner. Each group gets one target; the candidate free first is given; a `+` candidate is given when all its targets are free. All targets are taken at once, so nobody holds one and waits for another (no deadlock). To get more after taking, release and acquire together. While waiting, `acquire` with other groups changes the request under the same sequence number |
+| Request | One request per owner. Each group gets one target; the candidate free first is given; a `+` candidate is given when all its targets are free. All targets are taken at once, so nobody holds one and waits for another (no deadlock). To get more after taking, release and acquire together. While waiting, `acquire` with other groups changes the request under the same sequence number, but not while the `acquire` or `run` that made or last changed it is still running: that command would be handed the new targets. The second command then exits 1; run commands that need other targets at the same time under different owners (`VM_QUEUE_OWNER`) |
 | Assignment | Waiting turns are read in sequence order and each group gets a free candidate. A turn that cannot be filled is skipped, so later turns can use free targets. A turn waiting longer than `VM_QUEUE_STARVE` reserves the free targets among its candidates |
 | Expiry | A turn idle for `VM_QUEUE_LEASE` seconds is removed. On Windows (Git Bash) a process is told apart by its process group and session in place of its start time, because Cygwin sets the start time again on exec. `vmq_require` writes the calling shell's PID and start time into the turn; while that process lives the turn is kept, up to `VM_QUEUE_HOLD_MAX` seconds after its last control command or `vmq_keepalive`. Start times are read with `LC_ALL=C TZ=UTC`, so a reused PID is not taken as alive |
 | Ended chains | A chain is a shell that takes a turn once, drives targets and ends; `vmq_chain_mark <pid> <target>…` writes it into the turn. A turn whose chain ended is not handed even to the same owner's next `acquire` until its cleanup releases it or it expires, so the cleanup never acts on the next chain's targets |
@@ -251,6 +251,7 @@ zsh tests/stress.zsh bin/vmq "$TMPDIR/vmq-s" "$TMPDIR/vmq-s.out"   # 10 owners a
 zsh tests/pair.zsh bin/vmq "$TMPDIR/vmq-p"                 # server+client pairs on one Mac (15 checks)
 zsh tests/keepalive.zsh bin/vmq "$TMPDIR/vmq-k"            # expiry with a live holding process (11 checks, about 2 min)
 zsh tests/run-signal.zsh bin/vmq "$TMPDIR/vmq-r"           # vmq run ended by TERM, KILL (6 checks)
+zsh tests/same-owner.zsh bin/vmq "$TMPDIR/vmq-o"           # one owner's commands that need other targets (5 checks)
 ```
 
 Each exits 0 when every check is right. When you change the queue, also break the changed line in a copy and see the test fail before trusting it.

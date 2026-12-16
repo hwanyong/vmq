@@ -437,10 +437,11 @@ run)
   # turn expires by LEASE.
   granted=
   run_release() { (( mine )) && "$self" release ${=granted} >/dev/null 2>&1; true }
-  # Through vmq_on_signal: release takes the queue lock, so the action waits until this process releases it (lib/vmq.zsh)
-  trap 'vmq_on_signal "run_release; exit 129"' HUP
-  trap 'vmq_on_signal "run_release; exit 130"' INT
-  trap 'vmq_on_signal "run_release; exit 143"' TERM
+  # Through vmq_on_signal: it releases the queue lock before release takes it, and the interrupted section does not go on
+  # (lib/vmq.zsh)
+  trap 'vmq_on_signal run_release 129' HUP
+  trap 'vmq_on_signal run_release 130' INT
+  trap 'vmq_on_signal run_release 143' TERM
   hold $owner 0 || { run_release; exit 1 }
   granted=$REPLY
   # This process holds the turn while the command runs (so it does not expire even if the command never calls vmq_require).

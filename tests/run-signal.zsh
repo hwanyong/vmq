@@ -5,7 +5,8 @@
 #   2 TERM to vmq run alone (as pkill -f does): held while the command runs, released when it ends
 #   3 KILL to the group: cannot be caught, the turn stays (it expires by LEASE)
 #   4 TERM to the group while waiting: the waiting request is removed
-#   5 TERM to the group while the waiting run holds the queue lock: the release waits until the lock is released, not for it
+#   5 TERM to the group while the waiting run holds the queue lock: the release does not wait for the lock the run holds
+#   6 TERM to the group while the run reads another owner's turn under the lock: the run does not act on that read
 # The test waits for states (the command started, the run ended) and not for fixed times: on Git Bash starting a process takes
 # seconds, and fixed waits failed there (CI runs 49639043904, 49639301675, 49685228195).
 set -u
@@ -69,6 +70,32 @@ t=$EPOCHREALTIME; kill -TERM -$p; waitfor 'gone $p'; e=$(( EPOCHREALTIME - t ))
 VM_QUEUE_OWNER=X $V release >/dev/null
 check "5. TERM while the run holds the queue lock (lock seen: $(( locked ? 0 : 1 ))): it ends within 30 s ($(printf %.1f $e) s) and its request is removed" '(( locked == 0 )) && gone $p && (( e < 30 && $(held) == 0 && $(waiting) == 0 ))'
 kill -KILL -- -$p 2>/dev/null
+
+# The signal to the group also ends the sed reading a line, so that read is empty. sed is slowed to 5 s only for reading the
+# procs line of H's turn, and while that read waits the turn's last activity is set 600 s back. Read right, H's live process
+# keeps the turn (holdMax). Read empty, the turn is judged by VM_QUEUE_LEASE (60 s for the run) and removed (vmq 0.4.5 did this)
+export VM_QUEUE_DIR=$D/q6
+mkdir -p $D/procbin
+cat > $D/procbin/sed <<EOF
+#!/bin/sh
+case "\$*" in *procs=*-H) touch $D/reading6; sleep 5;; esac
+exec $(command -v sed) "\$@"
+EOF
+chmod +x $D/procbin/sed
+VM_QUEUE_OWNER=X $V acquire -w 5 S1 >/dev/null
+h=$(perl -e 'setpgrp(0,0); exec @ARGV' env VM_QUEUE_OWNER=H VM_QUEUE_DIR=$VM_QUEUE_DIR $V run S2 -- sleep 120 >/dev/null 2>&1 & print $!)
+waitfor '$V status 2>/dev/null | grep -q "held by H"'
+run_env=(PATH=$D/procbin:$PATH VM_QUEUE_LEASE=60)
+p=$(start true); waitfor '(( $(waiting) ))'
+run_env=()
+# After the request shows as waiting, the next read of H's procs line is in the waiting loop, after the traps are set
+rm -f $D/reading6; waitfor '[[ -e $D/reading6 ]]'; reading=$?
+touch -t $(strftime '%Y%m%d%H%M.%S' $(( EPOCHSECONDS - 600 ))) -- $VM_QUEUE_DIR/S2/*-H(N)
+kill -TERM -$p; waitfor 'gone $p'
+check "6. TERM while the run reads H's turn under the lock (read seen: $(( reading ? 0 : 1 ))): H's turn is still held, not expired" '(( reading == 0 )) && gone $p && $V status 2>/dev/null | grep -q "held by H" && ! grep -q "expired S2 H" $VM_QUEUE_DIR/log'
+kill -TERM -$h; waitfor 'gone $h'
+VM_QUEUE_OWNER=X $V release >/dev/null
+kill -KILL -- -$p -$h 2>/dev/null
 
 print "right $ok, wrong $bad"
 rm -rf $D

@@ -55,18 +55,19 @@ check "4. F's request, ended by TERM while waiting, is removed (not assigned, no
 kill -KILL -- -$p 2>/dev/null
 
 # sed is slowed to 0.3 s a call for the run, so its waiting loop spends seconds inside the lock (vmq_sync reads fields with
-# sed). VMQ_LOCK_WAIT is 20 s, so a release that waits for the lock this run holds takes about 20 s
+# sed). VMQ_LOCK_WAIT is 60 s, so a release that waits for the lock this run holds keeps the run past the 30 s this test waits.
+# Without that wait the run ends within seconds: 2.5 s on macOS, 10.3 s on a Git Bash CI runner (run 49913091933)
 export VM_QUEUE_DIR=$D/q5
 mkdir -p $D/slowbin
 print -l '#!/bin/sh' "sleep 0.3; exec $(command -v sed) \"\$@\"" > $D/slowbin/sed; chmod +x $D/slowbin/sed
 VM_QUEUE_OWNER=X $V acquire -w 5 S1 S2 >/dev/null
-run_env=(PATH=$D/slowbin:$PATH VMQ_LOCK_WAIT=20)
+run_env=(PATH=$D/slowbin:$PATH VMQ_LOCK_WAIT=60)
 # After the request shows as waiting, register is done and the traps are set, so the lock is that of the waiting loop
 p=$(start true); waitfor '(( $(waiting) ))' && waitfor 'has_lock $p'; locked=$?
 run_env=()
 t=$EPOCHREALTIME; kill -TERM -$p; waitfor 'gone $p'; e=$(( EPOCHREALTIME - t ))
 VM_QUEUE_OWNER=X $V release >/dev/null
-check "5. TERM while the run holds the queue lock: it ends within 10 s ($(printf %.1f $e) s) and its request is removed" '(( locked == 0 )) && gone $p && (( e < 10 && $(held) == 0 && $(waiting) == 0 ))'
+check "5. TERM while the run holds the queue lock (lock seen: $(( locked ? 0 : 1 ))): it ends within 30 s ($(printf %.1f $e) s) and its request is removed" '(( locked == 0 )) && gone $p && (( e < 30 && $(held) == 0 && $(waiting) == 0 ))'
 kill -KILL -- -$p 2>/dev/null
 
 print "right $ok, wrong $bad"

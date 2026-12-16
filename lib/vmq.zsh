@@ -19,9 +19,10 @@
 # (CLAUDE_CODE_SESSION_ID of the shell that registered the turn, absent outside Claude Code; every rewrite keeps it), label,
 # created, need (groups space-separated, candidates comma-separated, targets in a candidate joined with +), held (the targets
 # taken, once taken), active (time of the last control command or vmq_keepalive), procs (the processes that called that
-# control command, `<PID>@<start time>` space-separated), chain (vmq_chain_mark), waiter (the process of the acquire or run that
-# made or last changed the request while it waits, `<PID>@<start time>`; register in bin/vmq refuses another command of the same
-# owner a change while it is alive, and taking the turn drops it). On taking, the files of the candidates not taken are removed.
+# control command, `<PID>@<start time>` space-separated), chain (vmq_chain_mark), maker (the process of the acquire or run the
+# request belongs to, `<PID>@<start time>`: the one that made it, changed it or took it over. register in bin/vmq writes it and
+# refuses the owner's other commands while it is alive. Rewrites keep it, except that acquire drops it when it takes the turn
+# for its caller). On taking, the files of the candidates not taken are removed.
 # The file's modification time is the last activity.
 #
 # Assignment (vmq_plan): targets of held turns are set aside first, then waiting turns are read in sequence order, and for
@@ -290,16 +291,30 @@ vmq_field() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -1 }
 # Is the word in the space-separated list: vmq_has <list> <word>
 vmq_has() { [[ " $1 " == *" $2 "* ]] }
 
-# Writes a turn file again: vmq_write <file> <owner> <session> <label> <created> <need> [held] [active] [procs] [chain] [waiter]
-# waiter is written only by register (bin/vmq) for a waiting request; the other rewrites are of held turns or of the oldest
-# format, so they leave it out.
+# Writes a turn file: vmq_write <file> <owner> <session> <label> <created> <need> [held] [active] [procs] [chain] [maker]
+# register (bin/vmq) writes a request with it. A turn file that is there is written again with vmq_rewrite, which keeps the
+# lines it is not given.
 # session is empty outside Claude Code. With VM_QUEUE_OWNER set the owner is a name, so session is what ties the turn to the
 # session that made it (the mod reads it from vmq status --json to judge the turn against that session's state and project).
 # chain is the `<PID>@<start time>` of the chain shell that holds this turn (vmq_chain_mark). A turn whose chain ended
 # (vmq_chain_ended) is not handed even to the same owner's acquire or run (register in bin/vmq), and the same owner's reads do
 # not write its time (vmq_sync).
 vmq_write() {
-  print -l "owner=$2" ${3:+"session=$3"} "label=$4" "created=$5" "need=$6" ${7:+"held=$7"} ${8:+"active=$8"} ${9:+"procs=$9"} ${10:+"chain=${10}"} ${11:+"waiter=${11}"} > "$1"
+  print -l "owner=$2" ${3:+"session=$3"} "label=$4" "created=$5" "need=$6" ${7:+"held=$7"} ${8:+"active=$8"} ${9:+"procs=$9"} ${10:+"chain=${10}"} ${11:+"maker=${11}"} > "$1"
+}
+
+# Writes a turn file again with some lines changed: vmq_rewrite <file> <name>=<value>… Names are those of vmq_write, and an empty
+# value drops the line. The lines not named keep their values, so a line added to the format is kept by every rewrite.
+vmq_rewrite() {
+  local f=$1 kv n
+  local -A v
+  shift
+  for n in owner session label created need held active procs chain maker; do v[$n]=$(vmq_field $f $n); done
+  for kv in "$@"; do
+    (( ${+v[${kv%%=*}]} )) || { print -u2 "vmq_rewrite: no line ${kv%%=*} in the turn file format"; return 1 }
+    v[${kv%%=*}]=${kv#*=}
+  done
+  vmq_write $f "${v[owner]}" "${v[session]}" "${v[label]}" "${v[created]}" "${v[need]}" "${v[held]}" "${v[active]}" "${v[procs]}" "${v[chain]}" "${v[maker]}"
 }
 
 # A value naming one process, `<PID>@<start time>`: vmq_proc_id <PID>. 1 when there is no such process. The start time is kept
@@ -481,7 +496,7 @@ vmq_scan() {
     for vm in ${=Q_vms[$k]}; do
       f="$VMQ_DIR/$vm/$k"
       m=$(zstat +mtime -- $f)
-      vmq_write $f "$(vmq_field $f owner)" "$(vmq_field $f session)" "$(vmq_field $f label)" "$(vmq_field $f created)" "${Q_need[$k]}" "${Q_held[$k]}"
+      vmq_rewrite $f need="${Q_need[$k]}" held="${Q_held[$k]}"
       touch -t $(strftime '%Y%m%d%H%M.%S' $m) -- $f
     done
   done
@@ -525,16 +540,16 @@ vmq_plan() {
 # The owner's turn key, or an empty line (after vmq_scan).
 vmq_key() { local k; for k in ${(k)Q_vms}; do [[ ${k#*-} == $1 ]] && { print -r -- $k; return }; done }
 
-# Takes an assigned turn (under the lock): writes held into the turn files of the assigned targets and removes the files of the
-# candidates not assigned.
+# Takes an assigned turn (under the lock): writes held into the turn files of the assigned targets (the other lines, maker
+# included, are kept) and removes the files of the candidates not assigned.
 vmq_commit() {
   local k=$1 vm f
   [[ -n $k && -z ${Q_held[$k]:-} && -n ${Q_alloc[$k]:-} ]] || return 1
   f=${Q_file[$k]}
-  local o=$(vmq_field $f owner) s=$(vmq_field $f session) l=$(vmq_field $f label) c=$(vmq_field $f created)
+  local o=$(vmq_field $f owner) l=$(vmq_field $f label)
   for vm in ${=Q_vms[$k]}; do
     if vmq_has "${Q_alloc[$k]}" $vm; then
-      vmq_write "$VMQ_DIR/$vm/$k" $o "$s" "$l" $c "${Q_need[$k]}" "${Q_alloc[$k]}"
+      vmq_rewrite "$VMQ_DIR/$vm/$k" held="${Q_alloc[$k]}"
     else
       rm -f -- "$VMQ_DIR/$vm/$k"
     fi
@@ -638,7 +653,7 @@ vmq_attach() {
   vmq_has "$procs" $me || procs="${procs:+$procs }$me"
   for vm in ${=Q_vms[$k]}; do
     f="$VMQ_DIR/$vm/$k"
-    vmq_write $f "$(vmq_field $f owner)" "$(vmq_field $f session)" "$(vmq_field $f label)" "$(vmq_field $f created)" "$(vmq_field $f need)" "$(vmq_field $f held)" $EPOCHSECONDS "$procs" "$(vmq_field $f chain)"
+    vmq_rewrite $f active=$EPOCHSECONDS procs="$procs"
   done
 }
 
@@ -660,7 +675,7 @@ vmq_chain_mark() {
       ok=1
       for vm in ${=Q_vms[$REPLY]}; do
         f="$VMQ_DIR/$vm/$REPLY"
-        vmq_write $f "$(vmq_field $f owner)" "$(vmq_field $f session)" "$(vmq_field $f label)" "$(vmq_field $f created)" "$(vmq_field $f need)" "$(vmq_field $f held)" $EPOCHSECONDS "$(vmq_field $f procs)" $chain
+        vmq_rewrite $f active=$EPOCHSECONDS chain=$chain
       done
       vmq_log "chain $owner ${Q_vms[$REPLY]} $chain"
     fi
@@ -682,10 +697,10 @@ vmq_chain_of() {
 
 # Called by a process that holds a turn while it waits long without control commands: vmq_keepalive. Only when this shell ($$)
 # is written alive in procs of the turn this owner holds, active (last activity) is written as now and the return is 0;
-# otherwise nothing changes. procs and chain are kept. The only write to the turn files is vmq_write on success. The vmq_settle
-# before it runs even when refusing, and two functions in it change turn files: vmq_purge writes the time of every file of a
-# turn judged holdMax, and vmq_commit takes an assigned waiting turn (held line, log "held"). So a refusal changes nothing by
-# this function, but that turn's content or modification time changes in those two cases.
+# otherwise nothing changes. procs, chain and maker are kept. The only write to the turn files is vmq_rewrite on success. The
+# vmq_settle before it runs even when refusing, and two functions in it change turn files: vmq_purge writes the time of every
+# file of a turn judged holdMax, and vmq_commit takes an assigned waiting turn (held line, log "held"). So a refusal changes
+# nothing by this function, but that turn's content or modification time changes in those two cases.
 # A different owner (another session), or a process of the same owner not written in the turn by vmq_require, cannot extend
 # someone else's turn.
 # Call it every VMQ_KEEPALIVE seconds (1/6 of VM_QUEUE_HOLD_MAX, default 600), so five refreshes in a row must fail (the queue
@@ -714,7 +729,7 @@ vmq_keepalive() {
     else
       for vm in ${=Q_vms[$REPLY]}; do
         f="$VMQ_DIR/$vm/$REPLY"
-        vmq_write $f "$(vmq_field $f owner)" "$(vmq_field $f session)" "$(vmq_field $f label)" "$(vmq_field $f created)" "$(vmq_field $f need)" "$(vmq_field $f held)" $EPOCHSECONDS "$(vmq_field $f procs)" "$(vmq_field $f chain)"
+        vmq_rewrite $f active=$EPOCHSECONDS
       done
     fi
   } always { vmq_unlock }

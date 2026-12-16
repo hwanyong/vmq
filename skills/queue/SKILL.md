@@ -99,4 +99,5 @@ Put this in its instructions:
 - `vmq: no turn for <target>`: acquire first.
 - `vmq: no target list`, or the status line says `vmq: no targets yet`: add targets ("Adding and removing targets" above; ask the user what they are).
 - `vmq: this owner already holds …`: release, then acquire everything together.
+- `vmq: another command of this owner (process <PID>) waits for …` or `… holds …`: an owner has one request, and it belongs to the `acquire` or `run` that made it until that command ends. Run this command after that one ends, or give commands that need targets at the same time their own `VM_QUEUE_OWNER=<name>`. An `acquire` or `run` started from that run's command uses its turn.
 - Reservations and priorities between projects are kept by the session `vmq-main` in `reservations.tsv` in the data folder (`vmq paths`). Read it before choosing a target, and send requests about the queue (reservations, asking another session to release, a turn whose process is gone) to `vmq-main` with SendMessage, by that name. Do not run `vmq force-release` yourself unless the user says so.

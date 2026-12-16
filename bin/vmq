@@ -11,7 +11,8 @@
 #                                                exits 75 and the request stays (run the same command again to keep
 #                                                waiting). -w is the deadline of the whole command (waiting for an ended
 #                                                chain's turn to go plus waiting to take; 0 waits forever). Running again
-#                                                with other groups while waiting changes the request under the same number
+#                                                with other groups while waiting changes the request under the same number.
+#                                                While another acquire or run of this owner runs, exits 1 (register)
 #   vmq mine                                     Prints the targets I hold, in group order, on one line. Exit 1 when none
 #   vmq ticket                                   Prints my turn key (<10-digit sequence>-<owner>, held or waiting). Exit 1
 #                                                when none
@@ -22,9 +23,11 @@
 #   vmq ended <target>                           How my last turn on that target ended (released, expired, force-released),
 #                                                when, and the other owner that took it afterwards (- for none)
 #   vmq run [-l label] <group>… -- <command…>     Waits until the turn is taken, runs the command, then releases the turn
-#                                                if this command took it. Also releases on TERM, INT and HUP (after the
-#                                                command ends, when it was running). After KILL the turn expires by LEASE.
-#                                                The command gets the targets in VM_QUEUE_GRANTED (space-separated)
+#                                                if this command made it or took it over. Also releases on TERM, INT and HUP
+#                                                (after the command ends, when it was running). After KILL the turn expires
+#                                                by LEASE. The command gets the targets in VM_QUEUE_GRANTED (space-separated)
+#                                                and the run whose turn it is in VM_QUEUE_RUN: an acquire or run that the
+#                                                command starts uses the turn as it is
 #   vmq force-release <target>                   Removes the turn that holds that target. Only when the user says so
 #   vmq list                                     The target list (name, Mac, roles, operating system)
 #   vmq paths [--json]                           The data folder, target list, queue and cache folder in use (lib/paths.zsh);
@@ -149,25 +152,29 @@ covers() {
   done
 }
 
-# Creates or changes a turn: register <owner> <group>… → 0 when created, 3 when it already existed, 1 when refused.
-# A held turn is not changed: taking more while holding can put targets in different orders and deadlock. While waiting it is
-# changed under the same sequence number, unless the acquire or run that made or last changed it (its waiter) is still alive:
-# an owner has one request, so that command would be handed the targets of this one, start its command on them and, as the
-# run that made the turn, release them when it ends while this command still uses them (seq 6711 and 6713, 2026-12-15). Then it returns 1.
-# The command that makes or changes a waiting request, or registers again for it after its waiter ended, is written as its
-# waiter (the process of this script, which lives until the turn is taken or the deadline passes).
+# Creates or changes a turn: register <owner> <group>… → 0 when this command made the request its own (created it, changed it
+# or took it over), 3 when it uses a turn that is not its own, 1 when refused. Leaves this script's process in self_id.
+# A request belongs to one command at a time, its maker (maker line: the `<PID>@<start time>` of the acquire or run script).
+# An owner has one request, so while the maker runs, another acquire or run of the same owner is refused with 1, whatever it
+# asks for: it would be handed the maker's targets or change them, and a run that is the maker releases the turn when it ends
+# while the other command still uses it (seq 6711 and 6713, 2026-12-15). A command that the maker run started (VM_QUEUE_RUN
+# equals the maker) uses the turn as it is. When the maker ended without releasing (an acquire -w that timed out, a killed
+# command), this command takes the request over: a waiting request gets this command's groups, and a held turn is kept when it
+# covers them. A turn that acquire took has no maker (hold drops it), because acquire hands it to its caller, who releases it:
+# later commands use it as it is and do not release it.
+# A held turn is not changed: taking more while holding can put targets in different orders and deadlock.
 # When the held turn is one held by an ended chain (vmq_chain_ended in lib/vmq.zsh), 4: that chain's cleanup may still be
 # stopping and restoring targets with it, so it is not handed even to the same owner. The caller (register_wait) waits until
 # that turn is gone and then registers anew. On 4 the turn file's time (last activity) is not written; the vmq_sync this
 # function calls makes that judgement with the same vmq_chain_ended. A turn the cleanup never releases is removed by vmq_purge
 # VMQ_LEASE seconds after its last activity, and this function then registers under a new sequence number.
 register() {
-  local owner=$1 vm k f seq rc=3 c s w me other=0 all=()
+  local owner=$1 vm k f seq rc=3 c s m w what all=()
   shift
   local need="$*"
   vmq_all_members "$@"; all=($reply)
-  # Empty when this process's start time cannot be read: then no waiter is written and no change is refused for this command
-  me=$(vmq_proc_id $$) || me=
+  # Empty when this process's start time cannot be read: then no maker is written and no other command is refused for this one
+  self_id=$(vmq_proc_id $$) || self_id=
   vmq_lock || return 1
   {
     # acquire and run unset VM_QUEUE_TICKET, so vmq_sync does not refuse
@@ -175,32 +182,44 @@ register() {
     k=$REPLY
     # The always block's vmq_unlock runs on this return too
     vmq_chain_ended "$k" && return 4
-    if [[ -n $k && -n ${Q_held[$k]} ]]; then
+    # The maker of this owner's turn: none, started (it started this command), running (another command) or ended
+    if [[ -n $k ]]; then
+      m=$(vmq_field ${Q_file[$k]} maker)
+      if [[ -z $m ]]; then w=none
+      elif [[ $m == ${VM_QUEUE_RUN:-} ]]; then w=started
+      elif [[ $m != $self_id ]] && vmq_procs_alive "$m" >/dev/null; then w=running
+      else w=ended
+      fi
+    fi
+    if [[ $w == running ]]; then
+      if [[ -n ${Q_held[$k]} ]]; then what="holds ${Q_held[$k]}"; else what="waits for ${Q_need[$k]}"; fi
+      print -u2 "vmq: another command of this owner (process ${m%%@*}) $what, and an owner has one request. Run commands that need targets at the same time under different owners (VM_QUEUE_OWNER), or run this one after that command ends"
+      rc=1
+    elif [[ -n $k && -n ${Q_held[$k]} ]]; then
       if ! covers "${Q_held[$k]}" "$@"; then
         print -u2 "vmq: this owner already holds ${Q_held[$k]}. To get $need, vmq release and acquire them together"
         rc=1
+      elif [[ $w == ended ]]; then
+        for vm in ${=Q_vms[$k]}; do vmq_rewrite "$VMQ_DIR/$vm/$k" maker=$self_id; done
+        rc=0
       fi
     elif [[ -n $k ]]; then
-      w=$(vmq_field ${Q_file[$k]} waiter)
-      [[ -n $w && $w != $me ]] && vmq_procs_alive "$w" >/dev/null && other=1
-      if (( other )) && [[ ${Q_need[$k]} != $need ]]; then
-        print -u2 "vmq: another command of this owner (process ${w%%@*}) waits for ${Q_need[$k]}, and an owner has one request. Run commands that need other targets at the same time under different owners (VM_QUEUE_OWNER), or run this one after that command ends"
-        rc=1
-      elif [[ ${Q_need[$k]} != $need ]] || { (( ! other )) && [[ -n $me && $w != $me ]] }; then
+      if [[ $w != started ]]; then
         c=$(vmq_field ${Q_file[$k]} created) s=$(vmq_field ${Q_file[$k]} session)
         [[ -n $label ]] || label=$(vmq_field ${Q_file[$k]} label)
         for vm in ${(ok)VMQ_HOST}; do
           f="$VMQ_DIR/$vm/$k"
-          if (( ${all[(Ie)$vm]} )); then mkdir -p "$VMQ_DIR/$vm"; vmq_write $f $owner "$s" "$label" $c "$need" "" "" "" "" "$me"; else rm -f -- $f; fi
+          if (( ${all[(Ie)$vm]} )); then mkdir -p "$VMQ_DIR/$vm"; vmq_write $f $owner "$s" "$label" $c "$need" "" "" "" "" "$self_id"; else rm -f -- $f; fi
         done
         [[ ${Q_need[$k]} == $need ]] || vmq_log "changed $owner $need${label:+ ($label)} (sequence ${k%%-*} kept)"
+        rc=0
       fi
     else
       seq=$(( $(cat "$VMQ_DIR/.seq" 2>/dev/null || print 0) + 1 ))
       print $seq > "$VMQ_DIR/.seq"
       for vm in $all; do
         mkdir -p "$VMQ_DIR/$vm"
-        vmq_write "$VMQ_DIR/$vm/${(l:10::0:)seq}-$owner" $owner "${CLAUDE_CODE_SESSION_ID:-}" "$label" $EPOCHSECONDS "$need" "" "" "" "" "$me"
+        vmq_write "$VMQ_DIR/$vm/${(l:10::0:)seq}-$owner" $owner "${CLAUDE_CODE_SESSION_ID:-}" "$label" $EPOCHSECONDS "$need" "" "" "" "" "$self_id"
       done
       vmq_log "registered $owner $need${label:+ ($label)}"
       rc=0
@@ -228,10 +247,12 @@ register_wait() {
   done
 }
 
-# Waits until the turn is taken: hold <owner> <deadline (epoch seconds, 0 for none)>. On success the targets are in REPLY.
-# Even when the deadline has already passed, the queue is checked once before 75 is returned (0 if that check took it).
+# Waits until the turn is taken: hold <owner> <deadline (epoch seconds, 0 for none)> [drop]. On success the targets are in
+# REPLY. Even when the deadline has already passed, the queue is checked once before 75 is returned (0 if that check took it).
+# With drop (acquire), the maker line is removed under the same lock that finds the turn taken, when this command is the maker:
+# acquire hands the turn to its caller, so the owner's later commands use it as it is (register) and the caller releases it.
 hold() {
-  local owner=$1 deadline=$2 got=0 lost=0 start=$EPOCHSECONDS told=0 k
+  local owner=$1 deadline=$2 drop=${3:-} got=0 lost=0 start=$EPOCHSECONDS told=0 k vm
   while true; do
     # A run that waits with no deadline says once where it waits (acquire says so when the deadline passes)
     if (( deadline == 0 && ! told && EPOCHSECONDS > start )); then waiting_line $owner >&2; told=1; fi
@@ -240,7 +261,12 @@ hold() {
       vmq_sync $owner
       k=$REPLY
       if [[ -z $k ]]; then lost=1
-      elif [[ -n ${Q_held[$k]} ]]; then got=1; REPLY=${Q_held[$k]}
+      elif [[ -n ${Q_held[$k]} ]]; then
+        got=1
+        if [[ -n $drop && -n $self_id && $(vmq_field ${Q_file[$k]} maker) == $self_id ]]; then
+          for vm in ${=Q_vms[$k]}; do vmq_rewrite "$VMQ_DIR/$vm/$k" maker=; done
+        fi
+        REPLY=${Q_held[$k]}
       fi
     } always { vmq_unlock }
     (( lost )) && { print -u2 "vmq: the turn is gone (expired or force-released). Acquire again"; return 1 }
@@ -293,7 +319,7 @@ acquire)
   register_wait $owner $deadline $groups; rc=$?
   (( rc == 1 )) && exit 1
   (( rc == 75 )) && exit 75
-  hold $owner $deadline; rc=$?
+  hold $owner $deadline drop; rc=$?
   case $rc in
   0) print "held: ${REPLY// /, } (owner $owner). vmq release when done" ;;
   75) waiting_line $owner; exit 75 ;;
@@ -339,8 +365,7 @@ release)
       done
       # A partial release narrows held and need to the targets left (so the released ones are not waited for again)
       if (( ${#left} && ${#gone} )) && [[ -n ${Q_held[$k]} ]]; then
-        f="$VMQ_DIR/${left[1]}/$k"
-        for vm in $left; do vmq_write "$VMQ_DIR/$vm/$k" $owner "$(vmq_field $f session)" "$(vmq_field $f label)" "$(vmq_field $f created)" "$left" "$left" "$(vmq_field $f active)" "$(vmq_field $f procs)" "$(vmq_field $f chain)"; done
+        for vm in $left; do vmq_rewrite "$VMQ_DIR/$vm/$k" need="$left" held="$left"; done
       fi
     fi
     (( ${#gone} )) && vmq_log "released $owner ${(j: :)gone}"
@@ -403,8 +428,10 @@ run)
   register_wait $owner 0 $groups; rc=$?
   (( rc == 1 )) && exit 1
   mine=$(( rc == 0 ))
-  # Releases the turn this command made (a waiting request or a held turn) also when ended by TERM, INT or HUP. Otherwise a
-  # run ended by a tool stop (TERM to the process group) or pkill would leave its turn until the lease ran out.
+  # The run whose turn this is, for the acquire and run commands the command starts (register lets them use it as it is)
+  if (( mine )); then run_id=$self_id; else run_id=${VM_QUEUE_RUN:-}; fi
+  # Releases the turn this command made or took over (a waiting request or a held turn) also when ended by TERM, INT or HUP.
+  # Otherwise a run ended by a tool stop (TERM to the process group) or pkill would leave its turn until the lease ran out.
   # zsh runs the trap of a signal received while a command (child) runs after that command ends, so when only run gets TERM,
   # the turn is held until the command ends. KILL cannot be caught, and whether the command still runs then is unknown, so the
   # turn expires by LEASE.
@@ -420,7 +447,7 @@ run)
   # ran out (seen in tests/pair.zsh on CI runners)
   vmq_lock || { run_release; exit 1 }
   { vmq_sync $owner; vmq_attach $REPLY $$ } always { vmq_unlock }
-  VM_QUEUE_GRANTED=$granted "${cmdline[@]}"; rc=$?
+  VM_QUEUE_RUN=$run_id VM_QUEUE_GRANTED=$granted "${cmdline[@]}"; rc=$?
   run_release
   exit $rc
   ;;

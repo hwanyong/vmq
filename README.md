@@ -250,7 +250,7 @@ zsh tests/main.zsh bin/vmq-main "$TMPDIR/vmq-m"           # vmq-main open and re
 zsh tests/stress.zsh bin/vmq "$TMPDIR/vmq-s" "$TMPDIR/vmq-s.out"   # 10 owners at once: at most 1 per target
 zsh tests/pair.zsh bin/vmq "$TMPDIR/vmq-p"                 # server+client pairs on one Mac (15 checks)
 zsh tests/keepalive.zsh bin/vmq "$TMPDIR/vmq-k"            # expiry with a live holding process (11 checks, about 2 min)
-zsh tests/run-signal.zsh bin/vmq "$TMPDIR/vmq-r"           # vmq run ended by TERM, KILL (6 checks)
+zsh tests/run-signal.zsh bin/vmq "$TMPDIR/vmq-r"           # vmq run ended by TERM, KILL, also while holding the queue lock (7 checks)
 zsh tests/same-owner.zsh bin/vmq "$TMPDIR/vmq-o"           # one owner's commands at the same time (13 checks)
 ```
 

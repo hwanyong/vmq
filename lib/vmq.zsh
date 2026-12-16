@@ -261,27 +261,39 @@ vmq_log() { print -r -- "$(strftime '%Y-%m-%d %H:%M:%S' $EPOCHSECONDS) $*" >> "$
 # holder slower than that (a slow disk or host).
 # Inside the holding process the lock file must not be opened and closed again: closing any descriptor of the file releases
 # the process's fcntl locks. Subshells and child processes do not hold the lock, so their opening and closing does not release it.
+# A signal trap that changes the queue runs vmq release in a child process, which takes the lock. When the signal comes while
+# this process holds the lock, the child waits for it until VMQ_LOCK_WAIT runs out, and every other vmq command with it, and the
+# release fails (CI run 49639301675: 122 s, the run's request left; reproduced on macOS with sed slowed to 0.3 s a call, as
+# starting a process is slow on Git Bash). Such a trap calls vmq_on_signal <action>: the action runs at once when this process
+# does not hold the lock, and otherwise vmq_unlock runs it after releasing the lock. zsh runs a trap only between commands, so
+# the lock variable is set by zsystem itself (-f VMQ_LOCK_FD) and cleared before the deferred action is read.
 # WSL 1 runs Linux programs on the Windows kernel, and there fcntl locks do not keep other processes out (CI run 46039179664:
 # 8 processes adding 25 each under the lock ended at 2, not 200). WSL 2 runs a Linux kernel. So on WSL 1 vmq refuses to change
 # the queue instead of changing it without a lock. WSL 1's kernel release names Microsoft (4.4.0-<build>-Microsoft); WSL 2's
 # ends in microsoft-standard-WSL2.
 VMQ_LOCK_WAIT=${VMQ_LOCK_WAIT:-120}
 typeset -g VMQ_LOCK_FD=
+typeset -g VMQ_DEFERRED=
 typeset -g VMQ_WSL1=0
 [[ -r /proc/sys/kernel/osrelease && $(</proc/sys/kernel/osrelease) == *Microsoft* ]] && VMQ_WSL1=1
 vmq_lock() {
-  local f="$VMQ_DIR/.lock" fd
+  local f="$VMQ_DIR/.lock"
   (( ! VMQ_WSL1 )) || { print -u2 "vmq: WSL 1 is not supported: its file locks do not keep other processes out. Convert the distribution to WSL 2 (in Windows: wsl --set-version <distribution> 2)"; return 1 }
   mkdir -p "$VMQ_DIR"
   [[ -e $f ]] || : >> "$f" || return 1
-  zsystem flock -t $VMQ_LOCK_WAIT -f fd "$f" || { print -u2 "vmq: could not get the lock in $VMQ_LOCK_WAIT s ($f)"; return 1 }
-  VMQ_LOCK_FD=$fd
+  zsystem flock -t $VMQ_LOCK_WAIT -f VMQ_LOCK_FD "$f" || { VMQ_LOCK_FD=; print -u2 "vmq: could not get the lock in $VMQ_LOCK_WAIT s ($f)"; return 1 }
 }
 vmq_unlock() {
+  local action
   [[ -n $VMQ_LOCK_FD ]] || return 0
   zsystem flock -u $VMQ_LOCK_FD
   VMQ_LOCK_FD=
+  action=$VMQ_DEFERRED VMQ_DEFERRED=
+  [[ -n $action ]] && eval "$action"
+  return 0
 }
+# Runs a signal trap's action that changes the queue (see above): vmq_on_signal <action>
+vmq_on_signal() { if [[ -n $VMQ_LOCK_FD ]]; then VMQ_DEFERRED=$1; else eval "$1"; fi }
 
 # Turn files of a target, oldest first: vmq_tickets <vm> → reply
 vmq_tickets() { reply=("$VMQ_DIR/$1"/<->-*(N.on)) }

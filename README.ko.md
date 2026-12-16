@@ -249,7 +249,7 @@ zsh tests/peek.zsh                                        # 읽기 판별: 읽�
 zsh tests/stress.zsh bin/vmq "$TMPDIR/vmq-s" "$TMPDIR/vmq-s.out"   # 소유자 10개 동시: 대상마다 최대 1
 zsh tests/pair.zsh bin/vmq "$TMPDIR/vmq-p"                 # 같은 Mac 의 server+client 짝(15가지)
 zsh tests/keepalive.zsh bin/vmq "$TMPDIR/vmq-k"            # 쥔 프로세스와 만료(11가지, 약 2분)
-zsh tests/run-signal.zsh bin/vmq "$TMPDIR/vmq-r"           # TERM · KILL 로 끝난 vmq run(6가지)
+zsh tests/run-signal.zsh bin/vmq "$TMPDIR/vmq-r"           # TERM · KILL 로 끝난 vmq run, 큐 잠금을 쥔 동안 포함(7가지)
 zsh tests/same-owner.zsh bin/vmq "$TMPDIR/vmq-o"           # 한 소유자가 동시에 돌린 명령들(13가지)
 ```
 

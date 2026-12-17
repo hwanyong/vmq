@@ -309,9 +309,16 @@ VMQ_LOCK_WAIT=${VMQ_LOCK_WAIT:-120}
 # on macOS, 5 rounds each, a waiter started 0.5 s after the holder: from the release to the waiter's lock 0.51 s without -i,
 # 0.16 to 0.19 s with 0.2, 0.03 to 0.05 s with 0.05, 0.006 to 0.012 s with 0.01; the waiter's CPU over 4.5 s of waiting was
 # 0.00 s at 0.05 and 0.01 s at 0.01. 0.05 keeps the wait after a release under one vmq command's own time under the lock.
-# zsh before 5.9 has no -i and keeps the one-second retry.
+# zsh before 5.9 has no -i and keeps the one-second retry. The version is compared here and not with is-at-least: on Git Bash
+# vmq-setup installs zsh's usr/bin and usr/lib/zsh only, without its function files, so is-at-least is missing there and zsh
+# 5.9.2 kept the one-second retry (CI run 49977070219).
+# Whether this zsh has zsystem flock -i: vmq_zsh_has_flock_interval <zsh version>, 0 for 5.9 and later
+vmq_zsh_has_flock_interval() {
+  local major=${${1%%.*}%%[^0-9]*} minor=${${${1#*.}%%.*}%%[^0-9]*}
+  (( ${major:-0} > 5 || ( ${major:-0} == 5 && ${minor:-0} >= 9 ) ))
+}
 typeset -ga VMQ_LOCK_RETRY=()
-autoload -Uz is-at-least 2>/dev/null && is-at-least 5.9 2>/dev/null && VMQ_LOCK_RETRY=(-i 0.05)
+vmq_zsh_has_flock_interval $ZSH_VERSION && VMQ_LOCK_RETRY=(-i 0.05)
 typeset -g VMQ_LOCK_FD=
 typeset -g VMQ_WSL1=0
 [[ -r /proc/sys/kernel/osrelease && $(</proc/sys/kernel/osrelease) == *Microsoft* ]] && VMQ_WSL1=1

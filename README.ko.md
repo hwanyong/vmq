@@ -260,7 +260,7 @@ zsh tests/pair.zsh bin/vmq "$TMPDIR/vmq-p"                 # 같은 Mac 의 serv
 zsh tests/keepalive.zsh bin/vmq "$TMPDIR/vmq-k"            # 쥔 프로세스와 만료(11가지, 약 70초)
 zsh tests/run-signal.zsh bin/vmq "$TMPDIR/vmq-r"           # TERM · KILL 로 끝난 vmq run, 큐 잠금을 쥔 동안 포함(9가지)
 zsh tests/same-owner.zsh bin/vmq "$TMPDIR/vmq-o"           # 한 소유자가 동시에 돌린 명령들(13가지)
-zsh tests/reads.zsh bin/vmq "$TMPDIR/vmq-d"                # 명령마다 시작하는 프로세스 수 · 읽기 실패 · 큐 형식(19가지, Git Bash 는 4번을 건너뜀)
+zsh tests/reads.zsh bin/vmq "$TMPDIR/vmq-d"                # 명령마다 시작하는 프로세스 수 · 읽기 실패 · 큐 형식(19가지, Git Bash 는 3번 · 4번을 건너뛰어 12가지)
 zsh tests/handoff.zsh bin/vmq "$TMPDIR/vmq-h"              # 설치된 판으로 넘기기(11가지, Git Bash 에서 12가지)
 ```
 

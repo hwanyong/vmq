@@ -260,7 +260,7 @@ zsh tests/pair.zsh bin/vmq "$TMPDIR/vmq-p"                 # server+client pairs
 zsh tests/keepalive.zsh bin/vmq "$TMPDIR/vmq-k"            # expiry with a live holding process (11 checks, about 70 s)
 zsh tests/run-signal.zsh bin/vmq "$TMPDIR/vmq-r"           # vmq run ended by TERM, KILL, also while holding the queue lock (9 checks)
 zsh tests/same-owner.zsh bin/vmq "$TMPDIR/vmq-o"           # one owner's commands at the same time (13 checks)
-zsh tests/reads.zsh bin/vmq "$TMPDIR/vmq-d"                # processes started per command, read failures, queue format (19 checks; Git Bash skips check 4)
+zsh tests/reads.zsh bin/vmq "$TMPDIR/vmq-d"                # processes started per command, read failures, queue format (19 checks; Git Bash skips checks 3 and 4, 12 checks)
 zsh tests/handoff.zsh bin/vmq "$TMPDIR/vmq-h"              # hand-over to the installed version (11 checks, 12 on Git Bash)
 ```
 

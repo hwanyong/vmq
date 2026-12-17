@@ -70,7 +70,7 @@ vmq list
 
 ## 대상
 
-대상 목록은 데이터 폴더의 `resources.tsv`(`VMQ_REGISTRY`)입니다. 위치는 `vmq paths` 가 찍습니다. 파일을 직접 고치지 않고 아래 명령으로 바꿉니다. 명령은 값을 검사하고, 이미 있는 이름을 거절하고, 차례가 쥐거나 기다리는 대상은 지우지 않고, 바꾼 내용을 큐 로그에 적습니다.
+대상 목록은 데이터 폴더의 `resources.tsv`(`VMQ_REGISTRY`)입니다. 위치는 `vmq paths` 가 찍습니다. 파일을 직접 고치지 않고 아래 명령으로 바꿉니다. 명령은 값을 검사하고, 이미 있는 이름과 큐 자신의 파일이 쓰는 이름(`.` 으로 시작하는 이름, `log`)을 거절하고, 차례가 쥐거나 기다리는 대상은 지우지 않고, 바꾼 내용을 큐 로그에 적습니다.
 
 | 명령 | 하는 일 |
 |---|---|
@@ -253,7 +253,7 @@ mod 를 로드한 뒤 첫 읽기는 목록만 채웁니다. 그 뒤 새 판정�
 
 ```sh
 zsh tests/peek.zsh                                        # 읽기 판별: 읽기 18가지 통과, 거절 33가지
-zsh tests/targets.zsh bin/vmq "$TMPDIR/vmq-t"              # vmq paths 와 대상 목록 명령(18가지)
+zsh tests/targets.zsh bin/vmq "$TMPDIR/vmq-t"              # vmq paths 와 대상 목록 명령(23가지)
 zsh tests/main.zsh bin/vmq-main "$TMPDIR/vmq-m"           # vmq-main 열기 · 이어 열기 · --restart(15가지)
 zsh tests/lock.zsh bin/vmq "$TMPDIR/vmq-l"                 # 큐 잠금(4가지)
 zsh tests/stress.zsh bin/vmq "$TMPDIR/vmq-s" "$TMPDIR/vmq-s.out"   # 소유자 10개 동시: 대상마다 최대 1, server 2개 동시

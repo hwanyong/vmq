@@ -84,8 +84,33 @@ typeset -gA Q_vms Q_file Q_need Q_held Q_alloc Q_busy
 typeset -gA Q_text Q_mtime Q_start
 # Read failures already written to stderr by this process (vmq_unreadable), so a waiting loop writes each one once
 typeset -gA VMQ_TOLD
+# Writes a message to stderr once in this process: vmq_tell <message>. A waiting loop (acquire, run) that meets the same
+# failure on each read writes it once. Defined here because this file reads the target list when it is sourced
+# (vmq_load_registry below), which tells about a skipped line.
+vmq_tell() {
+  (( ${+VMQ_TOLD[$1]} )) && return 0
+  VMQ_TOLD[$1]=1
+  print -u2 -r -- $1
+}
 # Expiry of a turn file (vmq_expiry) or a turn (vmq_key_expiry)
 typeset -ga Q_exp
+
+# The queue's own files in $VMQ_DIR, beside one folder per target: the lock, the last sequence number, the format number, the
+# change number and the log. Their paths are built from this table, and a target name may not be one of these names
+# (vmq_target_name_check): before 0.5.3 vmq target add took .seq or log, and acquire then failed (mkdir: File exists).
+typeset -gA VMQ_QFILE=(lock .lock seq .seq format .format gen .gen log log)
+typeset -g VMQ_NAME_WHY=
+# Whether a name can be a target: vmq_target_name_check <name>. 0 when it can; otherwise 1 with the reason in VMQ_NAME_WHY
+# (not REPLY: vmq_load_registry calls this). The name is a folder in $VMQ_DIR and part of turn file paths, so it takes
+# letters, digits and . _ - only, does not start with . (the queue's own files do, and a newer vmq may add more) and is not a
+# name in VMQ_QFILE.
+vmq_target_name_check() {
+  VMQ_NAME_WHY=
+  [[ $1 =~ '^[A-Za-z0-9._-]+$' ]] || { VMQ_NAME_WHY="a target name takes only letters, digits and . _ -"; return 1 }
+  [[ $1 == .* ]] && { VMQ_NAME_WHY="a target name does not start with . (the queue's own files do)"; return 1 }
+  (( ${${(v)VMQ_QFILE}[(Ie)$1]} )) && { VMQ_NAME_WHY="$1 is the name of a file of the queue ($VMQ_DIR/$1)"; return 1 }
+  return 0
+}
 
 # Reads the target list. VMQ_HOST[name] = Mac, VMQ_ROLES[name] = roles (space-separated), VMQ_OS[name] = the target's
 # operating system (`-` for none). read's last name takes all remaining columns, so os must be named or the fourth column
@@ -98,6 +123,7 @@ vmq_load_registry() {
   [[ -r $VMQ_REGISTRY ]] || { [[ -n ${VMQ_REGISTRY_OPTIONAL:-} ]] || print -u2 "vmq: no target list: $VMQ_REGISTRY (vmq init, then vmq target add)"; return 1 }
   while IFS=$'\t' read -r name host roles os; do
     [[ -z $name || $name == \#* ]] && continue
+    vmq_target_name_check $name || { vmq_tell "vmq: target $name in $VMQ_REGISTRY is skipped: $VMQ_NAME_WHY. Change that line in the file"; continue }
     VMQ_HOST[$name]=$host VMQ_ROLES[$name]=${roles//,/ } VMQ_OS[$name]=${os:--}
   done < "$VMQ_REGISTRY"
 }
@@ -154,6 +180,8 @@ vmq_ssh_opts() {
 # VMQ_SSH_RETRY_S (default 30) is an estimate: the second attempt starts about 5.1 seconds after the first (ConnectTimeout 5),
 # so 30 allows about six attempts. To measure again, collect attempt counts, elapsed seconds and exit codes from the queue log:
 # `grep -E '(ssh|scp) [^ ]+: [0-9]+ attempts' "$VMQ_DIR/log"`, and look for runs that hit the limit and ended with 255.
+# Measured on 2026-12-17 from the queue log of one Mac (25,913 lines from 2026-10-12): 2 connections were retried, both ended
+# at the second attempt (8.2 s and 12.1 s after the first, exit code 0), and none reached 30 s.
 VMQ_SSH_RETRY_S=${VMQ_SSH_RETRY_S:-30}
 # The retry loop: vmq_ssh_retry <log name> <prepare function> [its arguments…] → the command's exit code. vmq_ssh to a Mac and a
 # project's ssh or scp to a guest VM share these rules from here.
@@ -273,7 +301,7 @@ vmq_tool_current() {
   return 1
 }
 
-vmq_log() { local t; strftime -s t '%Y-%m-%d %H:%M:%S' $EPOCHSECONDS; print -r -- "$t $*" >> "$VMQ_DIR/log" }
+vmq_log() { local t; strftime -s t '%Y-%m-%d %H:%M:%S' $EPOCHSECONDS; print -r -- "$t $*" >> "$VMQ_DIR/${VMQ_QFILE[log]}" }
 
 # The lock held while the queue is changed: an fcntl lock (zsystem flock) on $VMQ_DIR/.lock. The kernel ties it to the process
 # that holds it, so only that process releases it (vmq_unlock), and the kernel releases it when that process ends, also by exit
@@ -326,7 +354,7 @@ typeset -g VMQ_WSL1=0
 # After taking the lock, vmq_format_check runs. Exit codes: 0 locked, 1 not locked (WSL 1, the folder or lock file could not be
 # made, or VMQ_LOCK_WAIT ran out), 3 not locked because the queue is in a newer format than this vmq knows.
 vmq_lock() {
-  local f="$VMQ_DIR/.lock"
+  local f="$VMQ_DIR/${VMQ_QFILE[lock]}"
   (( ! VMQ_WSL1 )) || { print -u2 "vmq: WSL 1 is not supported: its file locks do not keep other processes out. Convert the distribution to WSL 2 (in Windows: wsl --set-version <distribution> 2)"; return 1 }
   [[ -d $VMQ_DIR ]] || mkdir -p "$VMQ_DIR" || return 1
   [[ -e $f ]] || : >> "$f" || return 1
@@ -346,7 +374,7 @@ VMQ_FORMAT=1
 # A newer one: nothing is written, the reason goes to stderr and the return is 1.
 # vmq before 0.5.0 does not read .format, so this check holds between vmq 0.5.0 and later versions only.
 vmq_format_check() {
-  local f="$VMQ_DIR/.format" have=0
+  local f="$VMQ_DIR/${VMQ_QFILE[format]}" have=0
   if [[ -e $f ]]; then
     have=$(<$f) 2>/dev/null || { vmq_unreadable $f; return 1 }
     [[ $have == <-> ]] || { print -u2 -r -- "vmq: $f does not hold a format number ($have), so the queue was not changed"; return 1 }
@@ -385,7 +413,7 @@ VMQ_RECHECK=2
 # The number in $VMQ_DIR/.gen → VMQ_GEN_NOW, 0 when the file is missing or holds no number. vmq_unlock calls this, so it
 # leaves REPLY as it is: hold returns the targets in REPLY from inside { } always { vmq_unlock }.
 vmq_gen_read() {
-  local f="$VMQ_DIR/.gen"
+  local f="$VMQ_DIR/${VMQ_QFILE[gen]}"
   VMQ_GEN_NOW=0
   [[ -r $f ]] && VMQ_GEN_NOW=$(<$f) 2>/dev/null
   [[ $VMQ_GEN_NOW == <-> ]] || VMQ_GEN_NOW=0
@@ -397,7 +425,7 @@ vmq_gen_mark() {
   VMQ_GEN=$VMQ_GEN_NOW
   (( VMQ_CHANGED )) || return 0
   VMQ_CHANGED=0
-  print $(( VMQ_GEN_NOW + 1 )) >| "$VMQ_DIR/.gen" 2>/dev/null && (( ++VMQ_GEN ))
+  print $(( VMQ_GEN_NOW + 1 )) >| "$VMQ_DIR/${VMQ_QFILE[gen]}" 2>/dev/null && (( ++VMQ_GEN ))
   return 0
 }
 # Waits until the number differs from VMQ_GEN, the seconds pass or the deadline comes: vmq_wait_change <seconds> [deadline
@@ -424,13 +452,6 @@ vmq_idle() { REPLY=$(( EPOCHSECONDS - ${Q_mtime[$1]:-0} )) }
 # Is the word in the space-separated list: vmq_has <list> <word>
 vmq_has() { [[ " $1 " == *" $2 "* ]] }
 
-# Writes a message to stderr once in this process: vmq_tell <message>. A waiting loop (acquire, run) that meets the same
-# failure every 2 seconds writes it once.
-vmq_tell() {
-  (( ${+VMQ_TOLD[$1]} )) && return 0
-  VMQ_TOLD[$1]=1
-  print -u2 -r -- $1
-}
 # The reason a queue file could not be read: vmq_unreadable <file> [what]. The caller then writes nothing to the queue.
 vmq_unreadable() { vmq_tell "vmq: could not read ${1}${2:+ ($2)}, so the queue was not changed. Check that file's permissions" }
 

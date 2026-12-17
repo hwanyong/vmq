@@ -11,8 +11,9 @@ const TITLE = 'vmq'
 // The session that handles new verdicts (VMQ-MAIN.md). Other sessions use the status line and toasts only.
 const CONTROL_SESSION = 'vmq-main'
 const POLL_MS = 30_000
-// vmq status runs for about 2 seconds holding the queue lock. With this mod in several sessions, the commands run again only
-// when the shared cache is older than this (ms).
+// With this mod in several sessions, a session runs vmq status --json and claude agents --json --all again only when the
+// shared cache is older than this (ms). On 2026-12-17 (vmq 0.5.2, a queue folder of 29 entries) vmq status took 0.068 to
+// 0.071 s holding the queue lock and claude agents 0.07 to 0.09 s; the note here before said about 2 s for vmq status.
 const CACHE_MS = 25_000
 const RUN_MS = 20_000
 // bin/vmq-main waits up to 30 s for the new session to be listed, and up to 60 s for its lock.

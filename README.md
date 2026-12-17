@@ -70,7 +70,7 @@ Until a target is listed, the status line says `vmq: no targets yet` and `vmq-ma
 
 ## Targets
 
-The target list is `resources.tsv` in the data folder (`VMQ_REGISTRY`; `vmq paths` prints where it is). Change it with these commands, not by hand: they check the values, refuse a name that exists, refuse to remove a target a turn holds or waits for, and log the change in the queue log.
+The target list is `resources.tsv` in the data folder (`VMQ_REGISTRY`; `vmq paths` prints where it is). Change it with these commands, not by hand: they check the values, refuse a name that exists or that the queue's own files use (a name starting with `.`, or `log`), refuse to remove a target a turn holds or waits for, and log the change in the queue log.
 
 | Command | What it does |
 |---|---|
@@ -253,7 +253,7 @@ The tests make their own queue and target list under the folder you give.
 
 ```sh
 zsh tests/peek.zsh                                        # read check: 18 reads pass, 33 commands refused
-zsh tests/targets.zsh bin/vmq "$TMPDIR/vmq-t"              # vmq paths and the target list commands (18 checks)
+zsh tests/targets.zsh bin/vmq "$TMPDIR/vmq-t"              # vmq paths and the target list commands (23 checks)
 zsh tests/main.zsh bin/vmq-main "$TMPDIR/vmq-m"           # vmq-main open, resume and --restart (15 checks)
 zsh tests/lock.zsh bin/vmq "$TMPDIR/vmq-l"                 # the queue lock (4 checks)
 zsh tests/stress.zsh bin/vmq "$TMPDIR/vmq-s" "$TMPDIR/vmq-s.out"   # 10 owners at once: at most 1 per target, 2 servers at once

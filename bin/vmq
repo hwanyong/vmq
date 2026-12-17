@@ -186,7 +186,7 @@ covers() {
 # function calls makes that judgement with the same vmq_chain_ended. A turn the cleanup never releases is removed by vmq_purge
 # VMQ_LEASE seconds after its last activity, and this function then registers under a new sequence number.
 register() {
-  local owner=$1 vm k f seq rc c s m w what all=() drop=()
+  local owner=$1 vm k f seq sf rc c s m w what all=() drop=()
   shift
   local need="$*"
   vmq_all_members "$@"; all=($reply)
@@ -246,14 +246,14 @@ register() {
       fi
     else
       # The last sequence number. A missing or empty .seq is 0; one that cannot be read or is not a number makes no request
-      seq=0
-      if [[ -e $VMQ_DIR/.seq ]]; then
-        seq=$(<$VMQ_DIR/.seq) 2>/dev/null || { vmq_unreadable "$VMQ_DIR/.seq"; return 5 }
+      seq=0 sf="$VMQ_DIR/${VMQ_QFILE[seq]}"
+      if [[ -e $sf ]]; then
+        seq=$(<$sf) 2>/dev/null || { vmq_unreadable "$sf"; return 5 }
         [[ -n $seq ]] || seq=0
-        [[ $seq == <-> ]] || { print -u2 -r -- "vmq: $VMQ_DIR/.seq does not hold a number ($seq), so no request was made"; return 1 }
+        [[ $seq == <-> ]] || { print -u2 -r -- "vmq: $sf does not hold a number ($seq), so no request was made"; return 1 }
       fi
       (( seq++ ))
-      print $seq >| "$VMQ_DIR/.seq" || return 1
+      print $seq >| "$sf" || return 1
       for vm in $all; do
         [[ -d $VMQ_DIR/$vm ]] || mkdir -p "$VMQ_DIR/$vm"
         vmq_write "$VMQ_DIR/$vm/${(l:10::0:)seq}-$owner" $owner "${CLAUDE_CODE_SESSION_ID:-}" "$label" $EPOCHSECONDS "$need" "" "" "" "" "$self_id"
@@ -538,7 +538,8 @@ ended)
   # watcher calls this to tell a turn its chain released from one removed by expiry.
   vm=${1:?target}; [[ -n ${VMQ_HOST[$vm]:-} ]] || { print -u2 "vmq: unknown target: $vm"; exit 1 }
   vmq_owner_name || exit 1; owner=$REPLY
-  [[ -r $VMQ_DIR/log ]] || { print -u2 "vmq: no queue log: $VMQ_DIR/log"; exit 1 }
+  log="$VMQ_DIR/${VMQ_QFILE[log]}"
+  [[ -r $log ]] || { print -u2 "vmq: no queue log: $log"; exit 1 }
   awk -v vm=$vm -v me=$owner '
     # held <owner> <target>…[ (label)] · released <owner> <target>… · expired <target> <owner> (…) · force-released <target>… <owner> (by …)
     function has(from, to,   i) { for (i = from; i <= to; i++) if ($i == vm) return 1; return 0 }
@@ -556,7 +557,7 @@ ended)
       if ($(i - 1) == me && has(4, i - 2)) finish("force-released")
     }
     END { if (!ended) exit 1; print ev, at, next_owner }
-  ' "$VMQ_DIR/log" || { print -u2 "vmq: no ended turn on $vm (owner $owner, log $VMQ_DIR/log)"; exit 1 }
+  ' "$log" || { print -u2 "vmq: no ended turn on $vm (owner $owner, log $log)"; exit 1 }
   ;;
 force-release)
   # Reads the turn files alone (a process list that cannot be read does not keep a turn the user removes)
@@ -594,7 +595,7 @@ target)
     (( $# == 4 )) || { print -u2 "usage: vmq target add <name> <mac> <roles, comma-separated or -> <os: macOS|Windows|Linux|->"; exit 2 }
     name=$1 mac=$2 roles=$3 os=$4
     # The name goes into turn file paths and the mac into ssh; roles and os are matched as words
-    [[ $name =~ '^[A-Za-z0-9._-]+$' && $name != (.|..) ]] || { print -u2 "vmq: a target name takes only letters, digits and . _ -: $name"; exit 1 }
+    vmq_target_name_check $name || { print -u2 -r -- "vmq: $VMQ_NAME_WHY: $name"; exit 1 }
     [[ $mac =~ '^[A-Za-z0-9._:@-]+$' ]] || { print -u2 "vmq: the Mac address takes only letters, digits and . _ : @ -: $mac"; exit 1 }
     [[ $roles == - || $roles =~ '^[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*$' ]] || { print -u2 "vmq: roles are words joined with , (or -): $roles"; exit 1 }
     [[ $os == (macOS|Windows|Linux|-) ]] || { print -u2 "vmq: the operating system is macOS, Windows, Linux or -: $os"; exit 1 }

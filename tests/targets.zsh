@@ -3,8 +3,10 @@
 #   1 vmq paths: the data folder and target list follow VMQ_DATA; without VMQ_DATA, the host's default (lib/paths.zsh); on
 #     Windows, --json gives Windows paths
 #   2 vmq target add before vmq init creates the list; vmq init leaves an existing list as it is
-#   3 refusals: a name that exists, a bad name, address, roles or operating system, too few values
+#   3 refusals: a name that exists, a bad name (a space, a leading ., the name of a queue file), address, roles or operating
+#     system, too few values
 #   4 vmq target remove refuses a target a turn holds, removes it once released, and refuses a name not in the list
+#   5 a line written by hand with the name of a queue file is skipped with a reason on stderr; the other targets are read
 set -u
 V=${1:?vmq path}; D=${2:?test folder}
 rm -rf $D; mkdir -p $D
@@ -34,6 +36,9 @@ check "2. list holds both" '[[ $($V list | cut -f1 | tr "\n" " ") == "Build1 Tes
 
 check "3. a name that exists is refused" '(( $(rc $V target add TestServer x - macOS) == 1 ))'
 check "3. a name with a space is refused" '(( $(rc $V target add "bad name" x - macOS) == 1 ))'
+check "3. a name starting with . is refused (.seq)" '(( $(rc $V target add .seq x - macOS) == 1 ))'
+check "3. a name starting with . that no queue file uses yet is refused (.cache)" '(( $(rc $V target add .cache x - macOS) == 1 ))'
+check "3. the name of a queue file is refused (log)" '(( $(rc $V target add log x - macOS) == 1 ))'
 check "3. an address with ; is refused" '(( $(rc $V target add X "a;b" - macOS) == 1 ))'
 check "3. roles with a space are refused" '(( $(rc $V target add X h "a b" macOS) == 1 ))'
 check "3. an unknown operating system is refused" '(( $(rc $V target add X h - Solaris) == 1 ))'
@@ -46,6 +51,11 @@ VM_QUEUE_OWNER=A $V release >/dev/null 2>&1
 check "4. removed once released" '(( $(rc $V target remove Build1) == 0 )) && ! $V list | grep -q Build1'
 check "4. a name not in the list is refused" '(( $(rc $V target remove Nope) == 1 ))'
 check "4. the queue log has the changes" '(( $(grep -c " target-" $VMQ_DATA/queue/log) == 3 ))'
+
+print -r -- "log	h	-	-" >> $VMQ_DATA/resources.tsv
+listed=$($V list 2>$D/err | cut -f1 | tr "\n" " ")
+check "5. a hand-written line named log is skipped (listed: $listed)" '[[ $listed == "TestServer " ]]'
+check "5. the reason is on stderr" 'grep -q "target log in .* is skipped: log is the name of a file of the queue" $D/err'
 
 print "right $ok, wrong $bad"
 rm -rf $D

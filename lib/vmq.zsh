@@ -120,7 +120,7 @@ vmq_load_registry() {
   local name host roles os
   VMQ_HOST=() VMQ_ROLES=() VMQ_OS=()
   # VMQ_REGISTRY_OPTIONAL=1 (bin/vmq init and target) reads a missing list as empty without the message
-  [[ -r $VMQ_REGISTRY ]] || { [[ -n ${VMQ_REGISTRY_OPTIONAL:-} ]] || print -u2 "vmq: no target list: $VMQ_REGISTRY (vmq init, then vmq target add)"; return 1 }
+  [[ -r $VMQ_REGISTRY ]] || { [[ -n ${VMQ_REGISTRY_OPTIONAL:-} ]] || print -u2 -r -- "vmq: no target list: $VMQ_REGISTRY (vmq init, then vmq target add)"; return 1 }
   while IFS=$'\t' read -r name host roles os; do
     [[ -z $name || $name == \#* ]] && continue
     vmq_target_name_check $name || { vmq_tell "vmq: target $name in $VMQ_REGISTRY is skipped: $VMQ_NAME_WHY. Change that line in the file"; continue }
@@ -234,22 +234,22 @@ vmq_owner_doghoodie() {
   for h in ${commands[doghoodie]:-} $HOME/Applications/Doghoodie.app/Contents/Helpers/doghoodie /Applications/Doghoodie.app/Contents/Helpers/doghoodie; do
     [[ -x $h ]] && { helper=$h; break }
   done
-  [[ -n $helper ]] || { print -u2 "vmq: Doghoodie terminal $t, but no doghoodie executable on PATH, in ~/Applications or in /Applications"; return 1 }
-  (( $+commands[jq] && $+commands[claude] )) || { print -u2 "vmq: jq and claude must be on PATH to find the owner of Doghoodie terminal $t"; return 1 }
+  [[ -n $helper ]] || { print -u2 -r -- "vmq: Doghoodie terminal $t, but no doghoodie executable on PATH, in ~/Applications or in /Applications"; return 1 }
+  (( $+commands[jq] && $+commands[claude] )) || { print -u2 -r -- "vmq: jq and claude must be on PATH to find the owner of Doghoodie terminal $t"; return 1 }
   # With several app instances, read only this tab's instance (the pid in its control socket control-<pid>.sock).
   local -a iopt
   inst=${${DOGHOODIE_SOCKET:t}#control-}; inst=${inst%.sock}
   [[ $inst =~ '^[0-9]+$' ]] && iopt=(-i $inst)
   name=$("$helper" ls $iopt --json | jq -r --argjson t $t 'map(select(.terminal == $t)) | if length == 1 then (.[0].session // "") else "" end') \
-    || { print -u2 "vmq: could not read doghoodie ls --json (Doghoodie terminal $t)"; return 1 }
+    || { print -u2 -r -- "vmq: could not read doghoodie ls --json (Doghoodie terminal $t)"; return 1 }
   prefix=${${name#cc-}%%/*}
   [[ $name == cc-* && $prefix =~ '^[0-9a-f]{8}$' ]] \
-    || { print -u2 "vmq: the session name of Doghoodie terminal $t is not cc-<first 8 characters of a session id>: ${name:-none}"; return 1 }
+    || { print -u2 -r -- "vmq: the session name of Doghoodie terminal $t is not cc-<first 8 characters of a session id>: ${name:-none}"; return 1 }
   ids=$(claude agents --json | jq -r --arg p $prefix '[.[] | .sessionId // empty | select(startswith($p))] | unique | .[]') \
     || { print -u2 "vmq: could not read claude agents --json"; return 1 }
   local -a found=(${(f)ids})
   (( $#found == 1 )) \
-    || { print -u2 "vmq: ${#found} live Claude Code sessions start with $prefix, from Doghoodie session name $name (there must be 1)"; return 1 }
+    || { print -u2 -r -- "vmq: ${#found} live Claude Code sessions start with $prefix, from Doghoodie session name $name (there must be 1)"; return 1 }
   REPLY=$found[1]
 }
 
@@ -260,7 +260,7 @@ vmq_owner_name() {
   local o=${VM_QUEUE_OWNER:-${CLAUDE_CODE_SESSION_ID:-}}
   [[ -z $o && -n ${DOGHOODIE_TERMINAL:-} ]] && { vmq_owner_doghoodie || return 1; o=$REPLY }
   [[ -n $o ]] || { print -u2 "vmq: no owner. Set VM_QUEUE_OWNER=<name> (a Claude Code session uses CLAUDE_CODE_SESSION_ID)"; return 1 }
-  [[ $o =~ '^[A-Za-z0-9._-]+$' ]] || { print -u2 "vmq: an owner name takes only letters, digits and . _ -: $o"; return 1 }
+  [[ $o =~ '^[A-Za-z0-9._-]+$' ]] || { print -u2 -r -- "vmq: an owner name takes only letters, digits and . _ -: $o"; return 1 }
   REPLY=$o
 }
 vmq_owner() { vmq_owner_name || return 1; print -r -- $REPLY }
@@ -290,14 +290,14 @@ vmq_tool_current() {
   done < <(git -C "$top" show $ref:.vmq-required)
   (( ${#missing} )) || return 0
   print -u2 "vmq: refused because this tool's version lacks main commits needed to drive targets (nothing was done)."
-  print -u2 "  tool: $VMQ_CALLER"
-  print -u2 "  work tree: $top (HEAD $(git -C "$top" rev-parse --short HEAD 2>/dev/null))"
+  print -u2 -r -- "  tool: $VMQ_CALLER"
+  print -u2 -r -- "  work tree: $top (HEAD $(git -C "$top" rev-parse --short HEAD 2>/dev/null))"
   for line in $missing; do
     IFS=$'\t' read -r c paths note <<< "$line"
-    print -u2 "  missing commit: $c $note"
-    print -u2 "    fix: merge main into the branch (git -C ${(q)top} merge ${ref#refs/heads/}) or check out those paths from it (git -C ${(q)top} checkout ${ref#refs/heads/} -- $paths)"
+    print -u2 -r -- "  missing commit: $c $note"
+    print -u2 -r -- "    fix: merge main into the branch (git -C ${(q)top} merge ${ref#refs/heads/}) or check out those paths from it (git -C ${(q)top} checkout ${ref#refs/heads/} -- $paths)"
   done
-  print -u2 "  list: .vmq-required on branch ${ref#refs/heads/}"
+  print -u2 -r -- "  list: .vmq-required on branch ${ref#refs/heads/}"
   return 1
 }
 
@@ -359,7 +359,7 @@ vmq_lock() {
   [[ -d $VMQ_DIR ]] || mkdir -p "$VMQ_DIR" || return 1
   [[ -e $f ]] || : >> "$f" || return 1
   VMQ_CHANGED=0
-  zsystem flock -t $VMQ_LOCK_WAIT $VMQ_LOCK_RETRY -f VMQ_LOCK_FD "$f" || { VMQ_LOCK_FD=; print -u2 "vmq: could not get the lock in $VMQ_LOCK_WAIT s ($f)"; return 1 }
+  zsystem flock -t $VMQ_LOCK_WAIT $VMQ_LOCK_RETRY -f VMQ_LOCK_FD "$f" || { VMQ_LOCK_FD=; print -u2 -r -- "vmq: could not get the lock in $VMQ_LOCK_WAIT s ($f)"; return 1 }
   vmq_format_check || { vmq_unlock; return 3 }
 }
 
@@ -386,7 +386,7 @@ vmq_format_check() {
   fi
   # Steps from an older format go here. Format 0 to 1 changes no turn file (the vmq line is written by the next rewrite), so it
   # only writes the number.
-  print $VMQ_FORMAT >| $f || { print -u2 -r -- "vmq: could not write $f"; return 1 }
+  print -r -- $VMQ_FORMAT >| $f || { print -u2 -r -- "vmq: could not write $f"; return 1 }
 }
 vmq_unlock() {
   [[ -n $VMQ_LOCK_FD ]] || return 0
@@ -425,7 +425,7 @@ vmq_gen_mark() {
   VMQ_GEN=$VMQ_GEN_NOW
   (( VMQ_CHANGED )) || return 0
   VMQ_CHANGED=0
-  print $(( VMQ_GEN_NOW + 1 )) >| "$VMQ_DIR/${VMQ_QFILE[gen]}" 2>/dev/null && (( ++VMQ_GEN ))
+  print -r -- $(( VMQ_GEN_NOW + 1 )) >| "$VMQ_DIR/${VMQ_QFILE[gen]}" 2>/dev/null && (( ++VMQ_GEN ))
   return 0
 }
 # Waits until the number differs from VMQ_GEN, the seconds pass or the deadline comes: vmq_wait_change <seconds> [deadline
@@ -470,10 +470,26 @@ vmq_load() {
     vmq_tickets $vm
     for f in $reply; do
       s=$(<$f) 2>/dev/null || { vmq_unreadable $f; return 1 }
+      vmq_lines_once $f "$s" || return 1
       zstat -A st +mtime -- $f 2>/dev/null || { vmq_unreadable $f "modification time"; return 1 }
       Q_text[$f]=$s Q_mtime[$f]=${st[1]}
     done
   done
+}
+# Whether each line name of VMQ_LINES occurs at most once in a turn file's text: vmq_lines_once <file> <text>. 1, with the
+# reason on stderr once, when one repeats: a vmq before 0.5.4 wrote a value with a line break (vmq_one_line), and vmq_get would
+# read the added line. vmq_load then fails, so the queue is not changed until the file is checked and removed (force-release
+# reads the queue the same way).
+vmq_lines_once() {
+  local l n
+  local -A seen
+  for l in ${(f)2}; do
+    n=${l%%=*}
+    (( ${VMQ_LINES[(Ie)$n]} )) || continue
+    (( ${+seen[$n]} )) && { vmq_tell "vmq: $1 has the line $n= twice (a vmq before 0.5.4 wrote a value with a line break), so the queue was not changed. Check that file and remove it"; return 1 }
+    seen[$n]=1
+  done
+  return 0
 }
 # Reads the start of the processes the loaded turn files name (procs, chain and maker lines) and of this shell ($$) with one
 # vmq_ps (after vmq_load): vmq_load_procs. 1 when the process list could not be read (the reason is on stderr).
@@ -497,8 +513,17 @@ vmq_get() {
   return 1
 }
 
-# Writes the lines of a turn file and keeps them in memory: vmq_put <file> <line>… The modification time is now.
+# Whether a value fits in one line of a turn file or the queue log: vmq_one_line <value>. 1 when it holds a control character.
+# A turn file holds one name=value a line and vmq_get takes the first line of a name, so before 0.5.4 a label with a line break
+# (acquire -l $'x\nheld=T1') wrote held=T1 into a waiting turn, and that owner's acquire said it held T1 while another owner did.
+vmq_one_line() { [[ $1 != *[[:cntrl:]]* ]] }
+# Writes the lines of a turn file and keeps them in memory: vmq_put <file> <line>… The modification time is now. 1, with
+# nothing written, when a line holds a control character (vmq_one_line).
 vmq_put() {
+  local l
+  for l in "${@[2,-1]}"; do
+    vmq_one_line "$l" || { print -u2 -r -- "vmq: a line holds a control character, so $1 was not written: ${(q+)l}"; return 1 }
+  done
   VMQ_CHANGED=1
   print -rl -- "${@[2,-1]}" >| $1 || return 1
   Q_text[$1]=${(F)@[2,-1]} Q_mtime[$1]=$EPOCHSECONDS
@@ -549,7 +574,7 @@ vmq_rewrite() {
   done
   for kv in "$@" "vmq=$VMQ_VERSION"; do
     n=${kv%%=*}
-    (( ${VMQ_LINES[(Ie)$n]} )) || { print -u2 "vmq_rewrite: no line $n in the turn file format"; return 1 }
+    (( ${VMQ_LINES[(Ie)$n]} )) || { print -u2 -r -- "vmq_rewrite: no line $n in the turn file format"; return 1 }
     v[$n]=${kv#*=}
   done
   # owner, label, created and need are written even when empty, as vmq_write does
@@ -642,15 +667,15 @@ vmq_expand() {
       out+=($reply)
     elif [[ $x == @* ]]; then
       vmq_role_members ${x#@}
-      (( ${#reply} )) || { print -u2 "vmq: no target has that role: $x (target list $VMQ_REGISTRY)"; return 1 }
+      (( ${#reply} )) || { print -u2 -r -- "vmq: no target has that role: $x (target list $VMQ_REGISTRY)"; return 1 }
       out+=($reply)
     else
-      [[ -n ${VMQ_HOST[$x]:-} ]] || { print -u2 "vmq: unknown target: $x (target list $VMQ_REGISTRY: ${(ok)VMQ_HOST})"; return 1 }
+      [[ -n ${VMQ_HOST[$x]:-} ]] || { print -u2 -r -- "vmq: unknown target: $x (target list $VMQ_REGISTRY: ${(ok)VMQ_HOST})"; return 1 }
       out+=($x)
     fi
   done
   out=(${(u)out})
-  (( ${#out} )) || { print -u2 "vmq: a group with no candidate: $1"; return 1 }
+  (( ${#out} )) || { print -u2 -r -- "vmq: a group with no candidate: $1"; return 1 }
   REPLY=${(j:,:)out}
 }
 # Expands one `+` candidate: vmq_expand_joined <part+part…> → reply (the candidates). No target appears twice in one candidate.
@@ -660,9 +685,9 @@ vmq_expand_joined() {
     if [[ $p == @* ]]; then
       roles=1
       vmq_role_members ${p#@}
-      (( ${#reply} )) || { print -u2 "vmq: no target has that role: $p (target list $VMQ_REGISTRY)"; return 1 }
+      (( ${#reply} )) || { print -u2 -r -- "vmq: no target has that role: $p (target list $VMQ_REGISTRY)"; return 1 }
     else
-      [[ -n ${VMQ_HOST[$p]:-} ]] || { print -u2 "vmq: unknown target: $p (target list $VMQ_REGISTRY: ${(ok)VMQ_HOST})"; return 1 }
+      [[ -n ${VMQ_HOST[$p]:-} ]] || { print -u2 -r -- "vmq: unknown target: $p (target list $VMQ_REGISTRY: ${(ok)VMQ_HOST})"; return 1 }
     fi
   done
   (( roles )) || { reply=($1); return 0 }
@@ -680,7 +705,7 @@ vmq_expand_joined() {
     done
     out+=($combos)
   done
-  (( ${#out} )) || { print -u2 "vmq: no candidate can be filled on one Mac: $1"; return 1 }
+  (( ${#out} )) || { print -u2 -r -- "vmq: no candidate can be filled on one Mac: $1"; return 1 }
   reply=($out)
 }
 
@@ -800,14 +825,22 @@ vmq_scan() {
 }
 
 # Assigns turns to targets (under the lock, after vmq_scan). Result: Q_alloc[key] = the targets assigned, in group order;
-# Q_busy[target] = the turn that holds it, is assigned it, or reserves it (`~<key>`)
+# Q_busy[target] = the turn that holds it, is assigned it, or reserves it (`~<key>`). 1, with nothing assigned and the reason
+# on stderr once, when two turns hold one target.
+# Why: vmq writes held only for a target no other turn holds, so two holders mean a turn file was written another way. A vmq
+# before 0.5.4 wrote a label with a line break as more lines, and acquire -l $'x\nheld=T1' made a waiting turn hold T1 while
+# another turn held it; both owners' acquire said they held T1. Which of the two is right cannot be read from the files, so
+# the queue is not changed until vmq force-release removes both or the wrong file is removed.
 vmq_plan() {
   Q_alloc=() Q_busy=()
   local k vm g c pick picks ok free
-  for k in ${(k)Q_held}; do
+  for k in ${(ok)Q_held}; do
     [[ -n ${Q_held[$k]} ]] || continue
     Q_alloc[$k]=${Q_held[$k]}
-    for vm in ${=Q_held[$k]}; do Q_busy[$vm]=$k; done
+    for vm in ${=Q_held[$k]}; do
+      [[ -n ${Q_busy[$vm]:-} ]] && { vmq_tell "vmq: the turns ${Q_busy[$vm]} and $k both hold $vm (files in $VMQ_DIR/$vm), so the queue was not changed. Check those files and remove the wrong one, or vmq force-release $vm (only when the user says so) removes both"; Q_alloc=() Q_busy=(); return 1 }
+      Q_busy[$vm]=$k
+    done
   done
   for k in ${(ok)Q_vms}; do
     [[ -n ${Q_held[$k]} ]] && continue
@@ -833,6 +866,7 @@ vmq_plan() {
       for vm in ${=Q_vms[$k]}; do [[ -n ${Q_busy[$vm]:-} ]] || Q_busy[$vm]="~$k"; done
     fi
   done
+  return 0
 }
 
 # The owner's turn key (after vmq_scan): vmq_key <owner> → REPLY, empty when the owner has none.
@@ -861,7 +895,8 @@ vmq_commit() {
 
 # Settles the queue (under the lock): vmq_settle <owner>. Read (vmq_load, vmq_load_procs), expiry, read of the turns, assignment, then taking the
 # owner's turn when assigned. Leaves the owner's key (or an empty value) in REPLY. 0, or 2 when the queue could not be read
-# (a turn file or the process list; nothing was written then, and the reason is on stderr).
+# (a turn file or the process list) or two turns hold one target (vmq_plan); nothing was assigned then, and the reason is on
+# stderr.
 # This function does not write a turn's time because it is the caller's turn (vmq_touch does). The vmq_purge inside writes the
 # modification time of any owner's turn whose holding process is alive within VMQ_HOLD_MAX, and vmq_commit rewrites the file of
 # an assigned turn it takes (its modification time changes too).
@@ -870,7 +905,7 @@ vmq_settle() {
   vmq_load && vmq_load_procs || return 2
   vmq_purge || return 2
   vmq_scan || return 2
-  vmq_plan
+  vmq_plan || return 2
   vmq_key $1; k=$REPLY
   [[ -n $k ]] && vmq_commit $k
   REPLY=$k
@@ -943,8 +978,12 @@ vmq_holds() {
   for vm in "$@"; do vmq_has "${Q_held[$k]}" $vm || return 1; done
 }
 
-# The key of the turn that holds the target (after vmq_scan): vmq_holder <target> → REPLY, empty when none holds it.
-vmq_holder() { local k; REPLY=; for k in ${(k)Q_held}; do vmq_has "${Q_held[$k]}" $1 && { REPLY=$k; return 0 }; done }
+# The keys of the turns that hold the target (after vmq_scan): vmq_holders <target> → reply, oldest first. More than one only
+# when a turn file was written another way (vmq_plan refuses that queue, and vmq force-release removes them all).
+vmq_holders() { local k; reply=(); for k in ${(ok)Q_held}; do vmq_has "${Q_held[$k]}" $1 && reply+=($k); done; return 0 }
+# The key of the turn that holds the target (after vmq_scan): vmq_holder <target> → REPLY, empty when none holds it. The
+# caller's reply is kept.
+vmq_holder() { local -a reply; vmq_holders $1; REPLY=${reply[1]:-} }
 
 # One line about the holder: vmq_holder_line <vm> → REPLY (after vmq_scan)
 vmq_holder_line() {
@@ -988,7 +1027,7 @@ vmq_chain_mark() {
   local pid=$1 owner vm k chain rc ok=0
   shift
   vmq_proc_id $pid; rc=$?
-  (( rc == 1 )) && { print -u2 "vmq: no chain process $pid"; return 1 }
+  (( rc == 1 )) && { print -u2 -r -- "vmq: no chain process $pid"; return 1 }
   (( rc == 0 )) || return 1
   chain=$REPLY
   vmq_owner_name || return 1; owner=$REPLY
@@ -1117,7 +1156,7 @@ vmq_require() {
         vmq_holder_line $vm
         print -u2 -r -- "vmq: no turn for $vm (owner $owner). Holder now: $REPLY"
       done
-      print -u2 "  take a turn first: $VMQ_ROOT/bin/vmq acquire [-l label] $* (state: vmq status)"
+      print -u2 -r -- "  take a turn first: $VMQ_ROOT/bin/vmq acquire [-l label] $* (state: vmq status)"
     fi
   } always { vmq_unlock }
   (( ok ))

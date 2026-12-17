@@ -144,7 +144,7 @@ CLI 와 라이브러리가 읽습니다. Claude Code 안에서 `bin/vmq` 를 실
 | `vmq status [--json] [<대상>…]` | 대상마다 잡은 소유자와 기다리는 소유자 |
 | `vmq mine` · `vmq ticket` | 내가 잡은 대상 · 내 차례 키 |
 | `vmq ended <대상>` | 그 대상에서 내 마지막 차례가 끝난 사건(`released` · `expired` · `force-released`) · 시각 · 그 뒤 잡은 소유자 |
-| `vmq force-release <대상>` | 그 대상을 잡은 차례를 지웁니다. 사용자가 지시할 때, 또는 쥔 프로세스가 끝난 차례에 `vmq-main` 이 씁니다 |
+| `vmq force-release <대상>` | 그 대상을 잡은 차례를 지웁니다(두 차례가 잡았으면 둘 다 지웁니다. 「차례 파일의 값」 참고). 사용자가 지시할 때, 또는 쥔 프로세스가 끝난 차례에 `vmq-main` 이 씁니다 |
 | `vmq list` · `vmq init` · `vmq target add` · `vmq target remove` | 대상 목록(「대상」) |
 | `vmq paths [--json]` | 이 호스트에서 데이터 폴더 · 대상 목록 · 큐 · 캐시가 있는 곳, 실행된 vmq 의 폴더(`root`)와 판 |
 | `vmq peek-check '<명령 한 줄>'` | 차례 없이 실행해도 되는 읽기인지 판별합니다 |
@@ -185,6 +185,7 @@ vmq_require TestServer || exit 1
 | 도구의 판 | 부른 스크립트가 있는 git 작업 트리의 `main` 에 `.vmq-required`(줄 형식 `<커밋>\t<경로>\t<설명>`)가 있으면, HEAD 가 줄마다 그 커밋을 포함하거나 그 경로가 `main` 과 같을 때만 `vmq_require` 가 통과합니다. 오래된 작업 트리의 도구는 `main` 에 들어간 고침 없이 대상을 다루지 못합니다 |
 | 차례 없는 읽기 | `lib/peek.zsh` 가 읽기 명령과 인자 규칙을 갖습니다. 명령을 잇거나 파일에 쓰는 문법(`;` · `&` · `>` · `<` · 역따옴표 · `$(` · 줄바꿈)과 목록에 없는 명령은 접속하기 전에 거절합니다. 다른 소유자가 잡은 대상에서 읽은 값은 그 소유자가 다루는 도중의 상태이므로 시험 근거로 쓰지 않습니다 |
 | 읽기 실패 | 차례 파일이나 프로세스 목록(`ps`)을 읽지 못하면 vmq 는 큐를 바꾸지 않고 이유를 stderr 에 한 번 적습니다. 기다리는 `acquire` · `run` 은 2초 뒤 다시 읽고(기다림이 다 되면 종료 코드 75), `vmq_keepalive` 는 75 를, 다른 명령은 1 을 돌려줍니다. 0.5.0 전에는 읽지 못한 값을 빈 값으로 보았고, 빈 `procs` 줄 때문에 살아 있는 차례를 만료로 지웠습니다 |
+| 차례 파일의 값 | 차례 파일은 한 줄에 `이름=값` 하나이므로, 라벨(`-l` · `VM_QUEUE_LABEL`) · `CLAUDE_CODE_SESSION_ID` 와 다른 모든 줄에 제어 문자(줄바꿈 · 탭)를 받지 않습니다. `acquire` · `run` 은 아무것도 쓰지 않고 종료 코드 1 로 끝납니다. vmq 는 라벨과 다른 값을 적힌 그대로(`print -r`, 백슬래시 포함) 출력합니다. 두 차례가 한 대상을 잡은 큐는 위의 읽기 실패로 다루고 두 차례 파일을 적습니다. 그때 `vmq force-release <대상>` 은 그 대상을 잡은 차례를 모두 지웁니다. 같은 줄이 두 번 든 차례 파일도 읽기 실패로 다루고 그 파일을 적으며, 그 파일을 지우면 큐를 다시 읽습니다. 0.5.4 전에는 줄바꿈이 든 라벨이 줄을 더 썼고(`acquire -l $'x\nheld=T1'` 이 다른 차례가 잡은 T1 을 기다리는 차례도 잡은 것으로 만들었습니다), 0.5.0 전의 vmq 는 라벨의 `\n` 을 줄바꿈으로 썼으며, `vmq status` 는 `\u` 를 NUL 바이트로 바꿨습니다 |
 | 큐 형식 | `$VM_QUEUE_DIR/.format` 에 큐의 형식 번호가 있습니다. 0.5.0 부터 1 입니다(없으면 형식 0 이고, vmq 0.5.0 이 1 을 적습니다). 파일의 형식보다 낮은 형식만 아는 vmq 는 큐를 바꾸지 않고 종료 코드 1 로 끝나며, 두 형식 번호와 세션을 다시 시작하라는 문장을 적습니다. 차례 파일마다 그 파일을 마지막에 쓴 vmq 의 판이 `vmq=<판>` 줄로 있고, `vmq status` 는 이 줄이 없는 차례에 0.5.0 전의 vmq 가 마지막에 썼다고 표시합니다 |
 | 설치된 판 | Claude Code 세션은 시작할 때의 plugin 폴더를 PATH 에 두므로, `claude plugin update` 뒤에도 그 세션의 `vmq` 는 plugin 캐시의 옛 사본입니다. `<설정 폴더>/plugins/cache/` 아래의 vmq 가 `installed_plugins.json`(scope `user`)이 가리키는 사본이 아니면 설치된 사본을 실행합니다. `bin/vmq` · `bin/vmq-main` 은 같은 인자로 그것을 exec 하고, `lib/vmq.zsh` 는 설치된 `lib/vmq.zsh` 를 읽습니다. `VMQ_HOME` 이 있거나 vmq 가 plugin 캐시 밖(git checkout)에 있으면 하지 않습니다. 0.5.0 전의 vmq 에는 이 단계가 없으므로, 0.4.x 로 시작한 세션은 다시 시작할 때까지 0.4.x 를 실행합니다 |
 | 기록 | `$VM_QUEUE_DIR/log` 에 `registered` · `changed` · `held` · `released` · `expired` · `force-released` · `chain` · `target-added` · `target-removed` 를 한 줄씩 적습니다. 도구는 이 파일을 직접 읽지 않고 `vmq ended` 로 읽습니다 |
@@ -264,6 +265,7 @@ zsh tests/same-owner.zsh bin/vmq "$TMPDIR/vmq-o"           # 한 소유자가 �
 zsh tests/reads.zsh bin/vmq "$TMPDIR/vmq-d"                # 명령마다 시작하는 프로세스 수 · 읽기 실패 · 큐 형식(19가지, Git Bash 는 3번 · 4번을 건너뛰어 12가지)
 zsh tests/handoff.zsh bin/vmq "$TMPDIR/vmq-h"              # 설치된 판으로 넘기기(11가지, Git Bash 에서 12가지)
 zsh tests/wait.zsh bin/vmq "$TMPDIR/vmq-w"                 # 큐가 바뀌면 기다리는 acquire 가 깸(6가지, 약 20초)
+zsh tests/values.zsh bin/vmq "$TMPDIR/vmq-v"               # 다른 세션이 적는 라벨과 차례 파일의 줄, print -r(25가지)
 ```
 
 모든 항목이 맞으면 종료 코드 0 입니다. 큐를 바꾸면 바꾼 줄을 복사본에서 일부러 깨 시험이 실패하는 것을 본 뒤 믿습니다.

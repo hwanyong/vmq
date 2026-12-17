@@ -38,6 +38,8 @@ Address the other session by its name both when sending and when replying. The `
 
 5. A turn that `vmq status` marks "last written by a vmq before 0.5.0" (`vmq` is `null` in `vmq status --json`) was written by a session that runs an older vmq. Tell the main session of that turn's project that the session should restart (a session keeps the plugin version it started with) and name the session (`session`). Do not force-release it for that reason. A vmq refused with "the queue … is in format N, written by a newer vmq" needs the same restart.
 
+6. When `vmq status` exits 1 because two turns hold one target, or a turn file has a line twice, tell the user the files it names (one of them was written by a vmq before 0.5.4, from a label with a line break). Do not force-release for that reason: which turn is right is the user's call.
+
 Read when needed: README "Rules", "status --json" and "Reservations", the target list `$VMQ_DATA/resources.tsv`, `vmq ended <target>`, the queue log.
 
 ## Handling verdicts

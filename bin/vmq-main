@@ -45,7 +45,7 @@ case ${1:-} in
 esac
 
 # The output of claude agents --json [--all]: agents [--all]
-agents() { claude agents --json "$@" || { print -u2 -- "vmq-main: claude agents --json $* failed"; return 1 } }
+agents() { claude agents --json "$@" || { print -u2 -r -- "vmq-main: claude agents --json $* failed"; return 1 } }
 
 # Live sessions named vmq-main, one line each, or nothing
 running() {
@@ -113,7 +113,7 @@ resumable() {
 [[ -d $data ]] || mkdir -p "$data" || exit 1
 [[ -e $lock ]] || : >> "$lock" || exit 1
 # The kernel releases this fcntl lock when this process ends, on every exit path
-zsystem flock -t 60 -f lock_fd "$lock" || { print -u2 -- "vmq-main: could not get the lock in 60 s ($lock)"; exit 1 }
+zsystem flock -t 60 -f lock_fd "$lock" || { print -u2 -r -- "vmq-main: could not get the lock in 60 s ($lock)"; exit 1 }
 if [[ $mode == restart ]]; then
   ids=$(running_ids) || exit 1
   for line in ${(f)ids}; do

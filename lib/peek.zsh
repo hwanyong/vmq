@@ -38,8 +38,8 @@ peek_args() {
   awk) for a in "$@"; do [[ $a == *(system|getline|'print >'|'printf >'|'| '|fflush)* ]] && { print -u2 "awk: system, getline and output redirection are refused"; return 1 }; done ;;
   sqlite3)
     (( ${@[(Ie)-readonly]} )) || { print -u2 "sqlite3: -readonly is required"; return 1 }
-    for a in "$@"; do [[ ${a:l} == *(.shell|.system|.output|.once|.import|.save|.backup|.restore|.load|.open|.cd|load_extension|attach|vacuum|pragma)* ]] && { print -u2 "sqlite3: that command is refused: $a"; return 1 }; done ;;
-  find) for a in "$@"; do [[ $a == (-delete|-exec|-execdir|-ok|-okdir|-fprint|-fprint0|-fprintf|-fls) ]] && { print -u2 "find: $a is refused"; return 1 }; done ;;
+    for a in "$@"; do [[ ${a:l} == *(.shell|.system|.output|.once|.import|.save|.backup|.restore|.load|.open|.cd|load_extension|attach|vacuum|pragma)* ]] && { print -u2 -r -- "sqlite3: that command is refused: $a"; return 1 }; done ;;
+  find) for a in "$@"; do [[ $a == (-delete|-exec|-execdir|-ok|-okdir|-fprint|-fprint0|-fprintf|-fls) ]] && { print -u2 -r -- "find: $a is refused"; return 1 }; done ;;
   xattr) for a in "$@"; do [[ $a == -*[wdcs]* ]] && { print -u2 "xattr: only reads (-l, -p, -x)"; return 1 }; done ;;
   sysctl) for a in "$@"; do [[ $a == -w || $a == *=* ]] && { print -u2 "sysctl: only reads"; return 1 }; done ;;
   codesign) for a in "$@"; do [[ $a == (-s|--sign|-f|--force|--remove-signature) ]] && { print -u2 "codesign: only -d, -v"; return 1 }; done ;;
@@ -60,12 +60,12 @@ peek_allowed() {
     (( ${#w} )) || { print -u2 "an empty stage (|| and the like)"; return 1 }
     name=${w[1]}
     if [[ $name == /* ]]; then
-      (( ${PEEK_SYSTEM_DIRS[(Ie)${name:h}]} )) || { print -u2 "an absolute path is accepted only for commands in ${PEEK_SYSTEM_DIRS}: $name"; return 1 }
+      (( ${PEEK_SYSTEM_DIRS[(Ie)${name:h}]} )) || { print -u2 -r -- "an absolute path is accepted only for commands in ${PEEK_SYSTEM_DIRS}: $name"; return 1 }
       name=${name:t}
     elif (( ${PEEK_SHELL_BUILTINS[(Ie)$name]} )); then
-      print -u2 "this name runs a zsh builtin on the target: $name. Write the absolute path (for example /usr/bin/$name)"; return 1
+      print -u2 -r -- "this name runs a zsh builtin on the target: $name. Write the absolute path (for example /usr/bin/$name)"; return 1
     fi
-    (( ${PEEK_COMMANDS[(Ie)$name]} )) || { print -u2 "a command that cannot run without a turn: ${w[1]} (read list: ${PEEK_COMMANDS})"; return 1 }
+    (( ${PEEK_COMMANDS[(Ie)$name]} )) || { print -u2 -r -- "a command that cannot run without a turn: ${w[1]} (read list: ${PEEK_COMMANDS})"; return 1 }
     peek_args $name "${(@)w[2,-1]}" || return 1
   done
 }

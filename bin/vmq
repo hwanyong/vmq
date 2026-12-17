@@ -28,7 +28,7 @@
 #                                                by LEASE. The command gets the targets in VM_QUEUE_GRANTED (space-separated)
 #                                                and the run whose turn it is in VM_QUEUE_RUN: an acquire or run that the
 #                                                command starts uses the turn as it is
-#   vmq force-release <target>                   Removes the turn that holds that target. Only when the user says so
+#   vmq force-release <target>                   Removes the turn that holds that target (every turn, when two hold it). Only when the user says so
 #   vmq list                                     The target list (name, Mac, roles, operating system)
 #   vmq paths [--json]                           The data folder, target list, queue and cache folder in use (lib/paths.zsh),
 #                                                and the plugin folder and version of the vmq that ran; --json gives the
@@ -78,10 +78,13 @@ parse() {
     case $1 in
     -w) wait_s=${2:?seconds}; shift 2 ;;
     -l) label=${2:?label}; shift 2 ;;
-    --) reply+=("$@"); return ;;
+    --) reply+=("$@"); break ;;
     *) reply+=("$1"); shift ;;
     esac
   done
+  # Both go into one line of the turn file (vmq_put refuses a control character too; this says which value it was)
+  vmq_one_line "$label" || { print -u2 -r -- "vmq: a label takes no control character (a line break, a tab): ${(q+)label}"; exit 1 }
+  vmq_one_line "${CLAUDE_CODE_SESSION_ID:-}" || { print -u2 -r -- "vmq: CLAUDE_CODE_SESSION_ID holds a control character: ${(q+)CLAUDE_CODE_SESSION_ID}"; exit 1 }
 }
 
 # Expands the groups into groups: expand_groups <group>…
@@ -216,11 +219,11 @@ register() {
     fi
     if [[ $w == running ]]; then
       if [[ -n ${Q_held[$k]} ]]; then what="holds ${Q_held[$k]}"; else what="waits for ${Q_need[$k]}"; fi
-      print -u2 "vmq: another command of this owner (process ${m%%@*}) $what, and an owner has one request. Run commands that need targets at the same time under different owners (VM_QUEUE_OWNER), or run this one after that command ends"
+      print -u2 -r -- "vmq: another command of this owner (process ${m%%@*}) $what, and an owner has one request. Run commands that need targets at the same time under different owners (VM_QUEUE_OWNER), or run this one after that command ends"
       rc=1
     elif [[ -n $k && -n ${Q_held[$k]} ]]; then
       if ! covers "${Q_held[$k]}" "$@"; then
-        print -u2 "vmq: this owner already holds ${Q_held[$k]}. To get $need, vmq release and acquire them together"
+        print -u2 -r -- "vmq: this owner already holds ${Q_held[$k]}. To get $need, vmq release and acquire them together"
         rc=1
       elif [[ $w == ended ]]; then
         for vm in ${=Q_vms[$k]}; do vmq_rewrite "$VMQ_DIR/$vm/$k" maker=$self_id; done
@@ -253,7 +256,7 @@ register() {
         [[ $seq == <-> ]] || { print -u2 -r -- "vmq: $sf does not hold a number ($seq), so no request was made"; return 1 }
       fi
       (( seq++ ))
-      print $seq >| "$sf" || return 1
+      print -r -- $seq >| "$sf" || return 1
       for vm in $all; do
         [[ -d $VMQ_DIR/$vm ]] || mkdir -p "$VMQ_DIR/$vm"
         vmq_write "$VMQ_DIR/$vm/${(l:10::0:)seq}-$owner" $owner "${CLAUDE_CODE_SESSION_ID:-}" "$label" $EPOCHSECONDS "$need" "" "" "" "" "$self_id"
@@ -281,7 +284,7 @@ register_wait() {
   while true; do
     register $owner "$@"; rc=$?
     (( rc == 4 || rc == 5 )) || return $rc
-    (( rc == 5 || told )) || { print -u2 "vmq: a turn of this owner held by an ended chain is still there (its cleanup may be stopping and restoring targets). This command registers anew as soon as the cleanup releases it, or else after it expires ${VMQ_LEASE} s after its last activity (not before ${VMQ_HOLD_MAX} s after its last control command or refresh while a process written in it is alive)"; told=1 }
+    (( rc == 5 || told )) || { print -u2 -r -- "vmq: a turn of this owner held by an ended chain is still there (its cleanup may be stopping and restoring targets). This command registers anew as soon as the cleanup releases it, or else after it expires ${VMQ_LEASE} s after its last activity (not before ${VMQ_HOLD_MAX} s after its last control command or refresh while a process written in it is alive)"; told=1 }
     (( deadline > 0 && EPOCHSECONDS >= deadline )) && return 75
     vmq_wait_change $VMQ_RECHECK $deadline
   done
@@ -326,18 +329,18 @@ hold() {
 waiting_line() {
   local owner=$1 k vm line ok=0
   vmq_lock || return 1
-  { vmq_load && vmq_scan && { vmq_plan; ok=1 } } always { vmq_unlock }
+  { vmq_load && vmq_scan && vmq_plan && ok=1 } always { vmq_unlock }
   (( ok )) || return 1
   vmq_key $owner; k=$REPLY
   [[ -n $k ]] || return 0
-  print "waiting: request ${Q_need[$k]}"
+  print -r -- "waiting: request ${Q_need[$k]}"
   vmq_all_members ${=Q_need[$k]}
   for vm in $reply; do
     vmq_holder_line $vm; line="  $vm: $REPLY"
     [[ ${Q_busy[$vm]:-} == "~"* ]] && line+=", reserved by long-waiting turn ${${Q_busy[$vm]#\~}#*-}"
     print -r -- $line
   done
-  print "acquire keeps waiting when run again with the same command. The holder's turn is removed ${VMQ_LEASE} s after its last activity (not before ${VMQ_HOLD_MAX} s after its last control command or refresh while the process holding it is alive)"
+  print -r -- "acquire keeps waiting when run again with the same command. The holder's turn is removed ${VMQ_LEASE} s after its last activity (not before ${VMQ_HOLD_MAX} s after its last control command or refresh while the process holding it is alive)"
 }
 
 case $cmd in
@@ -355,7 +358,7 @@ paths)
       --arg root "$(native $VMQ_ROOT)" --arg version "$VMQ_VERSION" \
       '{data: $data, registry: $registry, queue: $queue, hosts: $hosts, cache: $cache, root: $root, version: $version}'
   else
-    print -l -- "data	$VMQ_DATA" "registry	$VMQ_REGISTRY" "queue	$VMQ_DIR" "hosts	$VMQ_HOSTS_FILE" "cache	$VMQ_CACHE" "root	$VMQ_ROOT" "version	$VMQ_VERSION"
+    print -l -r -- "data	$VMQ_DATA" "registry	$VMQ_REGISTRY" "queue	$VMQ_DIR" "hosts	$VMQ_HOSTS_FILE" "cache	$VMQ_CACHE" "root	$VMQ_ROOT" "version	$VMQ_VERSION"
   fi
   ;;
 list)
@@ -374,7 +377,7 @@ acquire)
   (( rc == 75 )) && exit 75
   hold $owner $deadline drop; rc=$?
   case $rc in
-  0) print "held: ${REPLY// /, } (owner $owner). vmq release when done" ;;
+  0) print -r -- "held: ${REPLY// /, } (owner $owner). vmq release when done" ;;
   75) waiting_line $owner; exit 75 ;;
   *) exit 1 ;;
   esac
@@ -386,7 +389,7 @@ mine)
   { vmq_sync $owner && { ok=1; k=$REPLY; held=${Q_held[$k]:-} } } always { vmq_unlock }
   # On a VM_QUEUE_TICKET refusal (vmq_ticket_ok) or a queue that could not be read (vmq_load, vmq_ps) the reason is on stderr
   (( ok )) || exit 1
-  [[ -n $held ]] || { print -u2 "vmq: no target held (owner $owner)"; exit 1 }
+  [[ -n $held ]] || { print -u2 -r -- "vmq: no target held (owner $owner)"; exit 1 }
   print -r -- $held
   ;;
 ticket)
@@ -399,7 +402,7 @@ ticket)
   vmq_lock || exit 1
   { vmq_settle $owner && { ok=1; k=$REPLY } } always { vmq_unlock }
   (( ok )) || exit 1
-  [[ -n $k ]] || { print -u2 "vmq: no turn (owner $owner)"; exit 1 }
+  [[ -n $k ]] || { print -u2 -r -- "vmq: no turn (owner $owner)"; exit 1 }
   print -r -- $k
   ;;
 release)
@@ -430,7 +433,7 @@ release)
     (( ${#gone} )) && vmq_log "released $owner ${(j: :)gone}"
   } always { vmq_unlock }
   (( ok )) || exit 1
-  (( ${#gone} )) && print "released: ${(j:, :)gone}" || print "nothing to release (owner $owner)"
+  (( ${#gone} )) && print -r -- "released: ${(j:, :)gone}" || print -r -- "nothing to release (owner $owner)"
   ;;
 status)
   as_json=0; [[ ${1:-} == --json ]] && { as_json=1; shift }
@@ -438,7 +441,7 @@ status)
   me=-; vmq_owner_name 2>/dev/null && me=$REPLY
   ok=0
   vmq_lock || exit 1
-  { vmq_load && vmq_load_procs && vmq_purge && vmq_scan && { vmq_plan; ok=1 } } always { vmq_unlock }
+  { vmq_load && vmq_load_procs && vmq_purge && vmq_scan && vmq_plan && ok=1 } always { vmq_unlock }
   (( ok )) || exit 1
   (( as_json )) && { status_json; exit }
   # A turn file without a vmq line was last written by a vmq before 0.5.0: old_writer <file> → REPLY (empty, or a note naming
@@ -474,7 +477,7 @@ status)
       else
         lease_line="last activity ${Q_exp[4]} s ago, expires in ${Q_exp[2]} s"
       fi
-      print "$vm ($host): held by $o${l:+ ($l)}, held together ${Q_held[$hk]}, registered $(( EPOCHSECONDS - c )) s ago, $lease_line$mark"
+      print -r -- "$vm ($host): held by $o${l:+ ($l)}, held together ${Q_held[$hk]}, registered $(( EPOCHSECONDS - c )) s ago, $lease_line$mark"
     fi
     i=1
     for f in $files; do
@@ -485,7 +488,7 @@ status)
       vmq_get $f created; c=$REPLY; [[ $c == <-> ]] || c=$EPOCHSECONDS
       old_writer $f; mark=$REPLY
       [[ $o == $me ]] && mark+=" ← this session"
-      print "  waiting $i: $o${l:+ ($l)}, request ${Q_need[$k]}, registered $(( EPOCHSECONDS - c )) s ago$mark"
+      print -r -- "  waiting $i: $o${l:+ ($l)}, request ${Q_need[$k]}, registered $(( EPOCHSECONDS - c )) s ago$mark"
       (( i++ ))
     done
   done
@@ -536,10 +539,10 @@ ended)
   # this file and lib/vmq.zsh). Prints one line: event, time, and the other owner that took the target afterwards (- for none):
   # `expired 2026-10-23 07:13:08 -`. Exit 1 when this owner took it again afterwards or no ended turn is found. A chain
   # watcher calls this to tell a turn its chain released from one removed by expiry.
-  vm=${1:?target}; [[ -n ${VMQ_HOST[$vm]:-} ]] || { print -u2 "vmq: unknown target: $vm"; exit 1 }
+  vm=${1:?target}; [[ -n ${VMQ_HOST[$vm]:-} ]] || { print -u2 -r -- "vmq: unknown target: $vm"; exit 1 }
   vmq_owner_name || exit 1; owner=$REPLY
   log="$VMQ_DIR/${VMQ_QFILE[log]}"
-  [[ -r $log ]] || { print -u2 "vmq: no queue log: $log"; exit 1 }
+  [[ -r $log ]] || { print -u2 -r -- "vmq: no queue log: $log"; exit 1 }
   awk -v vm=$vm -v me=$owner '
     # held <owner> <target>…[ (label)] · released <owner> <target>… · expired <target> <owner> (…) · force-released <target>… <owner> (by …)
     function has(from, to,   i) { for (i = from; i <= to; i++) if ($i == vm) return 1; return 0 }
@@ -557,36 +560,39 @@ ended)
       if ($(i - 1) == me && has(4, i - 2)) finish("force-released")
     }
     END { if (!ended) exit 1; print ev, at, next_owner }
-  ' "$log" || { print -u2 "vmq: no ended turn on $vm (owner $owner, log $log)"; exit 1 }
+  ' "$log" || { print -u2 -r -- "vmq: no ended turn on $vm (owner $owner, log $log)"; exit 1 }
   ;;
 force-release)
   # Reads the turn files alone (a process list that cannot be read does not keep a turn the user removes)
-  vm=${1:?target}; [[ -n ${VMQ_HOST[$vm]:-} ]] || { print -u2 "vmq: unknown target: $vm"; exit 1 }
+  vm=${1:?target}; [[ -n ${VMQ_HOST[$vm]:-} ]] || { print -u2 -r -- "vmq: unknown target: $vm"; exit 1 }
   by=-; vmq_owner_name 2>/dev/null && by=$REPLY
   rc=0
   vmq_lock || exit 1
   {
     if ! { vmq_load && vmq_scan }; then
       rc=1
-    elif vmq_holder $vm; hk=$REPLY; [[ -n $hk ]]; then
-      drop=()
-      for v in ${=Q_vms[$hk]}; do drop+=("$VMQ_DIR/$v/$hk"); done
-      vmq_remove $drop
-      vmq_key_owner $hk
-      vmq_log "force-released ${Q_vms[$hk]} $REPLY (by $by)"
-      print "force-released: ${Q_vms[$hk]} of $REPLY"
+    elif vmq_holders $vm; hks=($reply); (( ${#hks} )); then
+      # Every turn that holds it: more than one only when vmq_plan refuses the queue for it
+      for hk in $hks; do
+        drop=()
+        for v in ${=Q_vms[$hk]}; do drop+=("$VMQ_DIR/$v/$hk"); done
+        vmq_remove $drop
+        vmq_key_owner $hk
+        vmq_log "force-released ${Q_vms[$hk]} $REPLY (by $by)"
+        print -r -- "force-released: ${Q_vms[$hk]} of $REPLY"
+      done
     else
-      print "$vm: no turn holds it"
+      print -r -- "$vm: no turn holds it"
     fi
   } always { vmq_unlock }
   exit $rc
   ;;
 init)
   # Creates the data folder and a target list holding only its header comment. An existing list is left as it is
-  if [[ -e $VMQ_REGISTRY ]]; then print "target list exists: $VMQ_REGISTRY ($(( ${#VMQ_HOST} )) targets)"; exit 0; fi
+  if [[ -e $VMQ_REGISTRY ]]; then print -r -- "target list exists: $VMQ_REGISTRY ($(( ${#VMQ_HOST} )) targets)"; exit 0; fi
   mkdir -p "${VMQ_REGISTRY:h}" || exit 1
   sed -n '/^#/p' "$VMQ_ROOT/examples/resources.tsv" | sed '1s/.*/# vmq target list. Add targets with `vmq target add` (README "Targets")./' > "$VMQ_REGISTRY" || exit 1
-  print "created: $VMQ_REGISTRY. Add targets: vmq target add <name> <mac> <roles> <os>"
+  print -r -- "created: $VMQ_REGISTRY. Add targets: vmq target add <name> <mac> <roles> <os>"
   ;;
 target)
   sub=${1:-}; (( $# )) && shift
@@ -596,21 +602,21 @@ target)
     name=$1 mac=$2 roles=$3 os=$4
     # The name goes into turn file paths and the mac into ssh; roles and os are matched as words
     vmq_target_name_check $name || { print -u2 -r -- "vmq: $VMQ_NAME_WHY: $name"; exit 1 }
-    [[ $mac =~ '^[A-Za-z0-9._:@-]+$' ]] || { print -u2 "vmq: the Mac address takes only letters, digits and . _ : @ -: $mac"; exit 1 }
-    [[ $roles == - || $roles =~ '^[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*$' ]] || { print -u2 "vmq: roles are words joined with , (or -): $roles"; exit 1 }
-    [[ $os == (macOS|Windows|Linux|-) ]] || { print -u2 "vmq: the operating system is macOS, Windows, Linux or -: $os"; exit 1 }
+    [[ $mac =~ '^[A-Za-z0-9._:@-]+$' ]] || { print -u2 -r -- "vmq: the Mac address takes only letters, digits and . _ : @ -: $mac"; exit 1 }
+    [[ $roles == - || $roles =~ '^[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*$' ]] || { print -u2 -r -- "vmq: roles are words joined with , (or -): $roles"; exit 1 }
+    [[ $os == (macOS|Windows|Linux|-) ]] || { print -u2 -r -- "vmq: the operating system is macOS, Windows, Linux or -: $os"; exit 1 }
     [[ $roles == - ]] && roles=
     [[ -e $VMQ_REGISTRY ]] || "$self" init >/dev/null || exit 1
     vmq_lock || exit 1
     {
       vmq_load_registry
       if [[ -n ${VMQ_HOST[$name]:-} ]]; then
-        print -u2 "vmq: target $name exists (${VMQ_HOST[$name]}, roles ${${VMQ_ROLES[$name]// /,}:--}, ${VMQ_OS[$name]}). Remove it first to change it"; rc=1
+        print -u2 -r -- "vmq: target $name exists (${VMQ_HOST[$name]}, roles ${${VMQ_ROLES[$name]// /,}:--}, ${VMQ_OS[$name]}). Remove it first to change it"; rc=1
       else
         print -r -- "$name	$mac	$roles	$os" >> "$VMQ_REGISTRY" && vmq_log "target-added $name $mac ${roles:--} $os" && rc=0 || rc=1
       fi
     } always { vmq_unlock }
-    (( rc == 0 )) && print "added: $name	$mac	${roles:--}	$os"
+    (( rc == 0 )) && print -r -- "added: $name	$mac	${roles:--}	$os"
     exit $rc
     ;;
   remove)
@@ -620,16 +626,16 @@ target)
     {
       vmq_load_registry
       if [[ -z ${VMQ_HOST[$name]:-} ]]; then
-        print -u2 "vmq: no target $name in $VMQ_REGISTRY"; rc=1
+        print -u2 -r -- "vmq: no target $name in $VMQ_REGISTRY"; rc=1
       elif vmq_tickets $name; (( ${#reply} )); then
-        print -u2 "vmq: turns hold or wait for $name (${(j:, :)${reply:t}}). Release them first (vmq status $name)"; rc=1
+        print -u2 -r -- "vmq: turns hold or wait for $name (${(j:, :)${reply:t}}). Release them first (vmq status $name)"; rc=1
       else
         tmp=$VMQ_REGISTRY.$$
         awk -F '\t' -v n=$name '$1 != n' "$VMQ_REGISTRY" > $tmp && mv -- $tmp "$VMQ_REGISTRY" && rmdir "$VMQ_DIR/$name" 2>/dev/null
         vmq_log "target-removed $name"; rc=0
       fi
     } always { vmq_unlock }
-    (( rc == 0 )) && print "removed: $name"
+    (( rc == 0 )) && print -r -- "removed: $name"
     exit $rc
     ;;
   *) usage ;;

@@ -146,7 +146,7 @@ The CLI and library read these. For the mod, which runs `bin/vmq` from inside Cl
 | `vmq ended <target>` | How my last turn on it ended: `released`, `expired` or `force-released`, the time, and who took it next |
 | `vmq force-release <target>` | Removes the turn that holds it. Only when the user says so, or `vmq-main` for a turn whose process is gone |
 | `vmq list` · `vmq init` · `vmq target add` · `vmq target remove` | The target list ("Targets") |
-| `vmq paths [--json]` | Where this host keeps the data folder, target list, queue and cache |
+| `vmq paths [--json]` | Where this host keeps the data folder, target list, queue and cache, and the folder (`root`) and version of the vmq that ran |
 | `vmq peek-check '<command line>'` | Whether a read may run without a turn |
 | `/vmq` · `/vmq-main` | Opens the pane · opens the `vmq-main` session |
 | `vmq-setup [--check]` · `/vmq-setup` | Checks and installs what vmq needs ("Setup") · asks Claude to run it |
@@ -183,6 +183,9 @@ vmq_require TestServer || exit 1
 | Pinning | With `VM_QUEUE_TICKET=<key>`, `vmq_require`, `vmq_keepalive`, `vmq_chain_of`, `vmq_chain_mark`, `vmq release` and `vmq mine` act only on that turn, so a cleanup cannot act on a newer turn of the same owner |
 | Tool version | When the calling script is in a git work tree whose `main` has `.vmq-required` (lines `<commit>\t<paths>\t<note>`), `vmq_require` refuses unless HEAD contains each commit or those paths equal `main`. An old work tree's tool then cannot drive targets without a fix that landed on `main` |
 | Reads without a turn | `lib/peek.zsh` lists read commands and their argument rules. Chaining or writing syntax (`;`, `&`, `>`, `<`, backquotes, `$(`, newlines) and commands not listed are refused before connecting. Values read on a target another owner holds are that owner's state mid-work, not test evidence |
+| Read failures | When a turn file or the process list (`ps`) cannot be read, vmq changes nothing in the queue and writes the reason to stderr once. A waiting `acquire` or `run` tries again after 2 s (exit 75 when its wait runs out), `vmq_keepalive` returns 75, other commands exit 1. Before 0.5.0 a failed read counted as an empty value, and an empty `procs` line removed a live turn as expired |
+| Queue format | `$VM_QUEUE_DIR/.format` holds the queue's format number, 1 since 0.5.0 (a queue without it is format 0, and vmq 0.5.0 writes 1 into it). A vmq that knows a lower format than the file changes nothing and exits 1, naming both formats and asking for a session restart. Each turn file has a line `vmq=<version>` naming the vmq that last wrote it; `vmq status` marks a turn without it as last written by a vmq before 0.5.0 |
+| Installed version | A Claude Code session keeps the plugin folder it started with on its PATH, so after `claude plugin update` its `vmq` is the older copy in the plugin cache. A vmq in `<config>/plugins/cache/` that is not the copy `installed_plugins.json` names (scope `user`) runs the installed one: `bin/vmq` and `bin/vmq-main` exec it with the same arguments, and `lib/vmq.zsh` reads the installed `lib/vmq.zsh`. Not with `VMQ_HOME` set, and not for a vmq outside the plugin cache (a git checkout). A vmq before 0.5.0 does not do this, so a session started on 0.4.x runs 0.4.x until it restarts |
 | Log | `$VM_QUEUE_DIR/log` gets a line for `registered`, `changed`, `held`, `released`, `expired`, `force-released`, `chain`, `target-added` and `target-removed`. Tools read it through `vmq ended`, not directly |
 
 ## status --json
@@ -191,11 +194,12 @@ vmq_require TestServer || exit 1
 
 | Field | Value |
 |---|---|
-| `version` | Format version, now 1 |
+| `version` | Version of this JSON format, now 1 |
+| `format` | The queue's format number (`.format`, "Rules") |
 | `now` · `lease` · `holdMax` · `starve` | Time of the judgement (epoch seconds) and the limits in seconds |
 | `owner` | The caller's owner, or `null` |
 | `targets[]` | Per target: `name`, `host`, `roles[]`, `os` (`null` for `-`), `holder` (key or `null`), `assigned`, `reserved`, `waiting[]` |
-| `requests[]` | Per turn with a file on the given targets: `key` (`<sequence>-<owner>`), `seq`, `owner`, `session` (the `CLAUDE_CODE_SESSION_ID` of the shell that registered the turn, `null` outside Claude Code), `isMine`, `label`, `need[]`, `targets[]`, `held[]`, `assigned[]`, `created`, `active`, `procs[]`, `alive[]`, `expiry` |
+| `requests[]` | Per turn with a file on the given targets: `key` (`<sequence>-<owner>`), `seq`, `owner`, `session` (the `CLAUDE_CODE_SESSION_ID` of the shell that registered the turn, `null` outside Claude Code), `isMine`, `label`, `need[]`, `targets[]`, `held[]`, `assigned[]`, `created`, `active`, `procs[]`, `alive[]`, `expiry`, `vmq` (the version of the vmq that last wrote the turn, `null` before 0.5.0) |
 | `expiry` | `basis` `holdMax` (a holding process is alive; expires `holdMax` seconds after `active`) or `lease` (expires `lease` seconds after the last activity); `seconds` left; `since` seconds since that start |
 
 ## Reservations
@@ -238,6 +242,8 @@ The first read after the mod loads only fills the list. After that, new verdicts
 
 It opens automatically (`autoStartMain`), with `/vmq-main`, or with `vmq-main` in a shell. `bin/vmq-main` checks under a lock so sessions starting together open one, and when an ended background `vmq-main` already exists in `$VMQ_DATA` it resumes the latest one under the same id instead of opening a new one. It opens with name `vmq-main` (other sessions send to it by name), permission mode `bypassPermissions` (messages from sessions in another mode would wait for approval) and working folder `$VMQ_DATA`. If a second session gets the same name, the later one gets a warning in place of the role.
 
+`vmq-main --restart` stops the live background `vmq-main` (`claude stop`), waits until its process has ended (at most 60 s), then resumes it under the same id. A session keeps the plugin version it started with, so run this after `claude plugin update` to make `vmq-main` run the installed version. Run it from a shell or another session: `vmq-main` running it on itself would end the process that resumes it. When a resume starts a copy under a new id anyway, `bin/vmq-main` stops and removes the copy (`claude stop`, `claude rm`) and exits 1.
+
 When the data folder is not trusted yet, `claude --bg` refuses it and `bin/vmq-main` writes one stderr line with the folder and the command to run ("Setup"). The mod keeps the last such line in `$VMQ_CACHE/vmq-main-failed.txt` and shows a toast only when the line is new, so the same failure is not shown in every session.
 
 ## Tests
@@ -246,12 +252,16 @@ The tests make their own queue and target list under the folder you give.
 
 ```sh
 zsh tests/peek.zsh                                        # read check: 18 reads pass, 33 commands refused
-zsh tests/main.zsh bin/vmq-main "$TMPDIR/vmq-m"           # vmq-main open and resume (11 checks)
+zsh tests/targets.zsh bin/vmq "$TMPDIR/vmq-t"              # vmq paths and the target list commands (18 checks)
+zsh tests/main.zsh bin/vmq-main "$TMPDIR/vmq-m"           # vmq-main open, resume and --restart (15 checks)
+zsh tests/lock.zsh bin/vmq "$TMPDIR/vmq-l"                 # the queue lock (4 checks)
 zsh tests/stress.zsh bin/vmq "$TMPDIR/vmq-s" "$TMPDIR/vmq-s.out"   # 10 owners at once: at most 1 per target
-zsh tests/pair.zsh bin/vmq "$TMPDIR/vmq-p"                 # server+client pairs on one Mac (15 checks)
-zsh tests/keepalive.zsh bin/vmq "$TMPDIR/vmq-k"            # expiry with a live holding process (11 checks, about 2 min)
-zsh tests/run-signal.zsh bin/vmq "$TMPDIR/vmq-r"           # vmq run ended by TERM, KILL, also while holding the queue lock (8 checks)
+zsh tests/pair.zsh bin/vmq "$TMPDIR/vmq-p"                 # server+client pairs on one Mac (16 checks)
+zsh tests/keepalive.zsh bin/vmq "$TMPDIR/vmq-k"            # expiry with a live holding process (11 checks, about 70 s)
+zsh tests/run-signal.zsh bin/vmq "$TMPDIR/vmq-r"           # vmq run ended by TERM, KILL, also while holding the queue lock (9 checks)
 zsh tests/same-owner.zsh bin/vmq "$TMPDIR/vmq-o"           # one owner's commands at the same time (13 checks)
+zsh tests/reads.zsh bin/vmq "$TMPDIR/vmq-d"                # processes started per command, read failures, queue format (19 checks; Git Bash skips check 4)
+zsh tests/handoff.zsh bin/vmq "$TMPDIR/vmq-h"              # hand-over to the installed version (11 checks, 12 on Git Bash)
 ```
 
 Each exits 0 when every check is right. When you change the queue, also break the changed line in a copy and see the test fail before trusting it.

@@ -30,8 +30,9 @@
 #                                                command starts uses the turn as it is
 #   vmq force-release <target>                   Removes the turn that holds that target. Only when the user says so
 #   vmq list                                     The target list (name, Mac, roles, operating system)
-#   vmq paths [--json]                           The data folder, target list, queue and cache folder in use (lib/paths.zsh);
-#                                                --json gives the host's native paths (Windows paths on Windows)
+#   vmq paths [--json]                           The data folder, target list, queue and cache folder in use (lib/paths.zsh),
+#                                                and the plugin folder and version of the vmq that ran; --json gives the
+#                                                host's native paths (Windows paths on Windows)
 #   vmq init                                     Creates the data folder and an empty target list ($VMQ_REGISTRY) when absent
 #   vmq target add <name> <mac> <roles> <os>     Adds a target to the target list. <mac> is the SSH address of the Mac the
 #                                                target is on (any name for this Mac, such as localhost; targets with the same
@@ -46,6 +47,12 @@
 # pinned and current keys to stderr and exit 1. Other commands ignore it (run removes it before running the command).
 # Exit codes: 0 success, 1 refused or error, 2 usage, 75 waiting.
 set -uo pipefail
+# A copy that is not the installed one runs the installed bin/vmq instead, with the same arguments (vmq_installed in
+# lib/paths.zsh). VMQ_INSTALLED in its environment tells it that it is the hand-over.
+source "${0:A:h:h}/lib/paths.zsh"
+vmq_installed "${0:A:h:h}" && [[ -x $REPLY/bin/vmq ]] && VMQ_INSTALLED=1 exec "$REPLY/bin/vmq" "$@"
+# Checked, so lib/vmq.zsh does not check again. Not exported: the commands this script starts check for themselves.
+VMQ_INSTALLED=1
 cmd=${1:-status}; (( $# )) && shift
 # init and target work before a target list exists
 [[ $cmd == (init|target|paths) ]] && VMQ_REGISTRY_OPTIONAL=1
@@ -63,6 +70,8 @@ usage() { sed -n '2,/^[^#]/{/^#/p;}' "$self"; exit 2 }
 
 # Options: -w seconds and -l label. The rest stays in reply.
 wait_s=90 label=${VM_QUEUE_LABEL:-}
+# This script's `<PID>@<start>` (register sets it)
+self_id=
 parse() {
   reply=()
   while (( $# )); do
@@ -77,9 +86,9 @@ parse() {
 
 # Expands the groups into groups: expand_groups <group>…
 expand_groups() {
-  local g e
+  local g
   groups=()
-  for g in "$@"; do e=$(vmq_expand $g) || return 1; groups+=($e); done
+  for g in "$@"; do vmq_expand $g || return 1; groups+=($REPLY); done
 }
 
 # One JSON string: json_str <value> → REPLY. Escapes backslash, quote, newline, tab and CR, and removes other control characters
@@ -93,15 +102,16 @@ json_arr() { local x out=(); for x in "$@"; do json_str "$x"; out+=($REPLY); don
 # null for an empty value: json_opt <value> → REPLY
 json_opt() { [[ -n $1 ]] && json_str "$1" || REPLY=null }
 
-# The body of vmq status --json (after vmq_purge, vmq_scan and vmq_plan under the lock). Targets are $vms, this session's owner
-# is $me. One value per target and one per turn (request). Only turns with a file on a target in $vms are included. Expiry is
-# judged per turn by vmq_key_expiry in lib/vmq.zsh.
+# The body of vmq status --json (after vmq_purge, vmq_scan and vmq_plan under the lock). It reads the queue in memory
+# (vmq_load), so files written after the lock was released are not in it. Targets are $vms, this session's owner is $me. One
+# value per target and one per turn (request). Only turns with a file on a target in $vms are included. Expiry is judged per
+# turn by vmq_key_expiry in lib/vmq.zsh. 1 when that judgement failed.
 status_json() {
-  local vm k f hk busy o waiting tv targets=() requests=() fields
+  local vm k f hk busy o c a waiting tv targets=() requests=() fields
   for vm in $vms; do
-    hk=$(vmq_holder $vm); busy=${Q_busy[$vm]:-}
+    vmq_holder $vm; hk=$REPLY; busy=${Q_busy[$vm]:-}
     vmq_tickets $vm; waiting=()
-    for f in $reply; do [[ ${f:t} == $hk ]] || waiting+=(${f:t}); done
+    for f in $reply; do (( ${+Q_text[$f]} )) && [[ ${f:t} != $hk ]] && waiting+=(${f:t}); done
     fields=()
     json_str "$vm"; fields+=("\"name\":$REPLY")
     json_str "${VMQ_HOST[$vm]:-}"; fields+=("\"host\":$REPLY")
@@ -116,25 +126,31 @@ status_json() {
   done
   for k in ${(ok)Q_vms}; do
     tv=(${=Q_vms[$k]}); tv=(${tv:*vms}); (( ${#tv} )) || continue
-    f=${Q_file[$k]}; o=$(vmq_key_owner $k); vmq_key_expiry $k ${=Q_vms[$k]}
+    f=${Q_file[$k]}; vmq_key_owner $k; o=$REPLY
+    vmq_key_expiry $k ${=Q_vms[$k]} || return 1
     fields=()
     json_str "$k"; fields+=("\"key\":$REPLY" "\"seq\":$(( 10#${k%%-*} ))")
     json_str "$o"; fields+=("\"owner\":$REPLY")
-    json_opt "$(vmq_field $f session)"; fields+=("\"session\":$REPLY")
+    vmq_get $f session; json_opt "$REPLY"; fields+=("\"session\":$REPLY")
     [[ $o == $me ]] && fields+=("\"isMine\":true") || fields+=("\"isMine\":false")
-    json_str "$(vmq_field $f label)"; fields+=("\"label\":$REPLY")
+    vmq_get $f label; json_str "$REPLY"; fields+=("\"label\":$REPLY")
     json_arr ${=Q_need[$k]}; fields+=("\"need\":$REPLY")
     json_arr ${=Q_vms[$k]}; fields+=("\"targets\":$REPLY")
     json_arr ${=Q_held[$k]}; fields+=("\"held\":$REPLY")
     [[ -z ${Q_held[$k]} ]] && json_arr ${=Q_alloc[$k]:-} || json_arr; fields+=("\"assigned\":$REPLY")
-    fields+=("\"created\":$(( $(vmq_field $f created) + 0 ))" "\"active\":$(( $(vmq_field $f active) + 0 ))")
-    json_arr ${=$(vmq_field $f procs)}; fields+=("\"procs\":$REPLY")
+    # A value that is not a number (a damaged line) is written as 0, like a missing one
+    vmq_get $f created; c=$REPLY; [[ $c == <-> ]] || c=0
+    vmq_get $f active; a=$REPLY; [[ $a == <-> ]] || a=0
+    fields+=("\"created\":$c" "\"active\":$a")
+    vmq_get $f procs; json_arr ${=REPLY}; fields+=("\"procs\":$REPLY")
     json_arr ${=Q_exp[3]}; fields+=("\"alive\":$REPLY")
     fields+=("\"expiry\":{\"basis\":\"${Q_exp[1]}\",\"seconds\":${Q_exp[2]},\"since\":${Q_exp[4]}}")
+    # The version of the vmq that last wrote this turn (null: a vmq before 0.5.0, which writes no vmq line)
+    vmq_get $f vmq; json_opt "$REPLY"; fields+=("\"vmq\":$REPLY")
     requests+=("{${(j:,:)fields}}")
   done
   json_opt "${me:#-}"
-  print -r -- "{\"version\":1,\"now\":$EPOCHSECONDS,\"lease\":$VMQ_LEASE,\"holdMax\":$VMQ_HOLD_MAX,\"starve\":$VMQ_STARVE,\"owner\":$REPLY,\"targets\":[${(j:,:)targets}],\"requests\":[${(j:,:)requests}]}"
+  print -r -- "{\"version\":1,\"format\":$VMQ_FORMAT,\"now\":$EPOCHSECONDS,\"lease\":$VMQ_LEASE,\"holdMax\":$VMQ_HOLD_MAX,\"starve\":$VMQ_STARVE,\"owner\":$REPLY,\"targets\":[${(j:,:)targets}],\"requests\":[${(j:,:)requests}]}"
 }
 
 # Can the held targets fill the groups: covers <held targets> <group>…. Every target of a candidate (joined with +) must be held.
@@ -153,7 +169,8 @@ covers() {
 }
 
 # Creates or changes a turn: register <owner> <group>… → 0 when this command made the request its own (created it, changed it
-# or took it over), 3 when it uses a turn that is not its own, 1 when refused. Leaves this script's process in self_id.
+# or took it over), 3 when it uses a turn that is not its own, 1 when refused, 5 when the queue could not be read (nothing was
+# written; the reason is on stderr, and register_wait tries again). Leaves this script's process in self_id.
 # A request belongs to one command at a time, its maker (maker line: the `<PID>@<start time>` of the acquire or run script).
 # An owner has one request, so while the maker runs, another acquire or run of the same owner is refused with 1, whatever it
 # asks for: it would be handed the maker's targets or change them, and a run that is the maker releases the turn when it ends
@@ -169,26 +186,32 @@ covers() {
 # function calls makes that judgement with the same vmq_chain_ended. A turn the cleanup never releases is removed by vmq_purge
 # VMQ_LEASE seconds after its last activity, and this function then registers under a new sequence number.
 register() {
-  local owner=$1 vm k f seq rc=3 c s m w what all=()
+  local owner=$1 vm k f seq rc c s m w what all=() drop=()
   shift
   local need="$*"
   vmq_all_members "$@"; all=($reply)
-  # Empty when this process's start time cannot be read: then no maker is written and no other command is refused for this one
-  self_id=$(vmq_proc_id $$) || self_id=
   vmq_lock || return 1
   {
-    # acquire and run unset VM_QUEUE_TICKET, so vmq_sync does not refuse
-    vmq_sync $owner
-    k=$REPLY
-    # The always block's vmq_unlock runs on this return too
-    vmq_chain_ended "$k" && return 4
+    # acquire and run unset VM_QUEUE_TICKET, so vmq_sync does not refuse (1). The always block's vmq_unlock runs on these
+    # returns too
+    vmq_sync $owner; rc=$?
+    (( rc == 2 )) && return 5
+    (( rc == 0 )) || return 1
+    rc=3 k=$REPLY
+    # vmq_sync read this shell's start with the queue. Empty only when ps did not list this shell: then no maker is written and
+    # no other command is refused for this one
+    vmq_proc_id $$ && self_id=$REPLY || self_id=
+    vmq_chain_ended "$k"
+    case $? in 0) return 4 ;; 2) return 5 ;; esac
     # The maker of this owner's turn: none, started (it started this command), running (another command) or ended
     if [[ -n $k ]]; then
-      m=$(vmq_field ${Q_file[$k]} maker)
+      vmq_get ${Q_file[$k]} maker; m=$REPLY
       if [[ -z $m ]]; then w=none
       elif [[ $m == ${VM_QUEUE_RUN:-} ]]; then w=started
-      elif [[ $m != $self_id ]] && vmq_procs_alive "$m" >/dev/null; then w=running
-      else w=ended
+      elif [[ $m == $self_id ]]; then w=ended
+      else
+        vmq_procs_alive "$m"
+        case $? in 0) w=running ;; 1) w=ended ;; *) return 5 ;; esac
       fi
     fi
     if [[ $w == running ]]; then
@@ -205,20 +228,34 @@ register() {
       fi
     elif [[ -n $k ]]; then
       if [[ $w != started ]]; then
-        c=$(vmq_field ${Q_file[$k]} created) s=$(vmq_field ${Q_file[$k]} session)
-        [[ -n $label ]] || label=$(vmq_field ${Q_file[$k]} label)
+        vmq_get ${Q_file[$k]} created; c=$REPLY
+        vmq_get ${Q_file[$k]} session; s=$REPLY
+        [[ -n $label ]] || { vmq_get ${Q_file[$k]} label; label=$REPLY }
         for vm in ${(ok)VMQ_HOST}; do
           f="$VMQ_DIR/$vm/$k"
-          if (( ${all[(Ie)$vm]} )); then mkdir -p "$VMQ_DIR/$vm"; vmq_write $f $owner "$s" "$label" $c "$need" "" "" "" "" "$self_id"; else rm -f -- $f; fi
+          if (( ${all[(Ie)$vm]} )); then
+            [[ -d $VMQ_DIR/$vm ]] || mkdir -p "$VMQ_DIR/$vm"
+            vmq_write $f $owner "$s" "$label" "$c" "$need" "" "" "" "" "$self_id"
+          elif (( ${+Q_text[$f]} )); then
+            drop+=($f)
+          fi
         done
+        vmq_remove $drop
         [[ ${Q_need[$k]} == $need ]] || vmq_log "changed $owner $need${label:+ ($label)} (sequence ${k%%-*} kept)"
         rc=0
       fi
     else
-      seq=$(( $(cat "$VMQ_DIR/.seq" 2>/dev/null || print 0) + 1 ))
-      print $seq > "$VMQ_DIR/.seq"
+      # The last sequence number. A missing or empty .seq is 0; one that cannot be read or is not a number makes no request
+      seq=0
+      if [[ -e $VMQ_DIR/.seq ]]; then
+        seq=$(<$VMQ_DIR/.seq) 2>/dev/null || { vmq_unreadable "$VMQ_DIR/.seq"; return 5 }
+        [[ -n $seq ]] || seq=0
+        [[ $seq == <-> ]] || { print -u2 -r -- "vmq: $VMQ_DIR/.seq does not hold a number ($seq), so no request was made"; return 1 }
+      fi
+      (( seq++ ))
+      print $seq >| "$VMQ_DIR/.seq" || return 1
       for vm in $all; do
-        mkdir -p "$VMQ_DIR/$vm"
+        [[ -d $VMQ_DIR/$vm ]] || mkdir -p "$VMQ_DIR/$vm"
         vmq_write "$VMQ_DIR/$vm/${(l:10::0:)seq}-$owner" $owner "${CLAUDE_CODE_SESSION_ID:-}" "$label" $EPOCHSECONDS "$need" "" "" "" "" "$self_id"
       done
       vmq_log "registered $owner $need${label:+ ($label)}"
@@ -228,20 +265,22 @@ register() {
   return $rc
 }
 
-# While register returns 4 (a turn held by an ended chain is still there), calls register again every 2 seconds until it is gone:
-# register_wait <owner> <deadline (epoch seconds, 0 for none)> <group>…
+# While register returns 4 (a turn held by an ended chain is still there) or 5 (the queue could not be read), calls register
+# again every 2 seconds: register_wait <owner> <deadline (epoch seconds, 0 for none)> <group>…
 # acquire sets the deadline once at its start, and this function and hold share it, so acquire -w N waits at most about N seconds.
 # That turn goes when the cleanup releases it (vmq release) or, if it never does, when it expires VMQ_LEASE seconds after its
 # last activity. register does not write its time meanwhile. While a process written in its procs is alive and VMQ_HOLD_MAX has
 # not passed since the last control command or refresh (active), the queue reader (vmq_purge) writes its time so it does not expire.
-# Returns as register does, or 75 when the turn is not gone by the deadline.
+# A queue that cannot be read (a turn file, .seq or the process list) is read again each round, and register writes nothing
+# meanwhile; the reason is written once.
+# Returns as register does, or 75 when the turn is not gone or the queue is not read by the deadline.
 register_wait() {
   local owner=$1 deadline=$2 rc told=0
   shift 2
   while true; do
     register $owner "$@"; rc=$?
-    (( rc == 4 )) || return $rc
-    (( told )) || { print -u2 "vmq: a turn of this owner held by an ended chain is still there (its cleanup may be stopping and restoring targets). This command registers anew as soon as the cleanup releases it, or else after it expires ${VMQ_LEASE} s after its last activity (not before ${VMQ_HOLD_MAX} s after its last control command or refresh while a process written in it is alive)"; told=1 }
+    (( rc == 4 || rc == 5 )) || return $rc
+    (( rc == 5 || told )) || { print -u2 "vmq: a turn of this owner held by an ended chain is still there (its cleanup may be stopping and restoring targets). This command registers anew as soon as the cleanup releases it, or else after it expires ${VMQ_LEASE} s after its last activity (not before ${VMQ_HOLD_MAX} s after its last control command or refresh while a process written in it is alive)"; told=1 }
     (( deadline > 0 && EPOCHSECONDS >= deadline )) && return 75
     sleep 2
   done
@@ -249,21 +288,27 @@ register_wait() {
 
 # Waits until the turn is taken: hold <owner> <deadline (epoch seconds, 0 for none)> [drop]. On success the targets are in
 # REPLY. Even when the deadline has already passed, the queue is checked once before 75 is returned (0 if that check took it).
+# A round whose queue cannot be read (vmq_sync 2) writes nothing and the next round reads again; the reason is written once.
 # With drop (acquire), the maker line is removed under the same lock that finds the turn taken, when this command is the maker:
 # acquire hands the turn to its caller, so the owner's later commands use it as it is (register) and the caller releases it.
 hold() {
-  local owner=$1 deadline=$2 drop=${3:-} got=0 lost=0 start=$EPOCHSECONDS told=0 k vm
+  local owner=$1 deadline=$2 drop=${3:-} got=0 lost=0 start=$EPOCHSECONDS told=0 k vm rc
   while true; do
     # A run that waits with no deadline says once where it waits (acquire says so when the deadline passes)
     if (( deadline == 0 && ! told && EPOCHSECONDS > start )); then waiting_line $owner >&2; told=1; fi
     vmq_lock || return 1
     {
-      vmq_sync $owner
+      vmq_sync $owner; rc=$?
       k=$REPLY
-      if [[ -z $k ]]; then lost=1
+      if (( rc == 2 )); then
+        :
+      elif (( rc != 0 )); then
+        lost=1
+      elif [[ -z $k ]]; then
+        lost=1
       elif [[ -n ${Q_held[$k]} ]]; then
         got=1
-        if [[ -n $drop && -n $self_id && $(vmq_field ${Q_file[$k]} maker) == $self_id ]]; then
+        if [[ -n $drop && -n $self_id ]] && vmq_get ${Q_file[$k]} maker && [[ $REPLY == $self_id ]]; then
           for vm in ${=Q_vms[$k]}; do vmq_rewrite "$VMQ_DIR/$vm/$k" maker=; done
         fi
         REPLY=${Q_held[$k]}
@@ -276,15 +321,21 @@ hold() {
   done
 }
 
+# Where this owner's request waits: waiting_line <owner>. A read (no expiry and no taking), so the processes are not read.
 waiting_line() {
-  local owner=$1 k vm g
+  local owner=$1 k vm line ok=0
   vmq_lock || return 1
-  { vmq_scan; vmq_plan } always { vmq_unlock }
-  k=$(vmq_key $owner)
+  { vmq_load && vmq_scan && { vmq_plan; ok=1 } } always { vmq_unlock }
+  (( ok )) || return 1
+  vmq_key $owner; k=$REPLY
   [[ -n $k ]] || return 0
   print "waiting: request ${Q_need[$k]}"
   vmq_all_members ${=Q_need[$k]}
-  for vm in $reply; do print "  $vm: $(vmq_holder_line $vm)$( [[ ${Q_busy[$vm]:-} == "~"* ]] && print ", reserved by long-waiting turn ${${Q_busy[$vm]#\~}#*-}")"; done
+  for vm in $reply; do
+    vmq_holder_line $vm; line="  $vm: $REPLY"
+    [[ ${Q_busy[$vm]:-} == "~"* ]] && line+=", reserved by long-waiting turn ${${Q_busy[$vm]#\~}#*-}"
+    print -r -- $line
+  done
   print "acquire keeps waiting when run again with the same command. The holder's turn is removed ${VMQ_LEASE} s after its last activity (not before ${VMQ_HOLD_MAX} s after its last control command or refresh while the process holding it is alive)"
 }
 
@@ -300,9 +351,10 @@ paths)
   if [[ ${1:-} == --json ]]; then
     native() { if [[ $OSTYPE == (cygwin|msys)* ]]; then cygpath -w -- "$1"; else print -r -- "$1"; fi }
     jq -n --arg data "$(native $VMQ_DATA)" --arg registry "$(native $VMQ_REGISTRY)" --arg queue "$(native $VMQ_DIR)" --arg hosts "$(native $VMQ_HOSTS_FILE)" --arg cache "$(native $VMQ_CACHE)" \
-      '{data: $data, registry: $registry, queue: $queue, hosts: $hosts, cache: $cache}'
+      --arg root "$(native $VMQ_ROOT)" --arg version "$VMQ_VERSION" \
+      '{data: $data, registry: $registry, queue: $queue, hosts: $hosts, cache: $cache, root: $root, version: $version}'
   else
-    print -l -- "data	$VMQ_DATA" "registry	$VMQ_REGISTRY" "queue	$VMQ_DIR" "hosts	$VMQ_HOSTS_FILE" "cache	$VMQ_CACHE"
+    print -l -- "data	$VMQ_DATA" "registry	$VMQ_REGISTRY" "queue	$VMQ_DIR" "hosts	$VMQ_HOSTS_FILE" "cache	$VMQ_CACHE" "root	$VMQ_ROOT" "version	$VMQ_VERSION"
   fi
   ;;
 list)
@@ -313,7 +365,7 @@ acquire)
   parse "$@"
   (( ${#reply} )) || usage
   expand_groups $reply || exit 1
-  owner=$(vmq_owner) || exit 1
+  vmq_owner_name || exit 1; owner=$REPLY
   # -w is the deadline of the whole command. register_wait and hold share it
   deadline=0; (( wait_s > 0 )) && deadline=$(( EPOCHSECONDS + wait_s ))
   register_wait $owner $deadline $groups; rc=$?
@@ -327,12 +379,12 @@ acquire)
   esac
   ;;
 mine)
-  owner=$(vmq_owner) || exit 1
-  held= ticket_ok=0
+  vmq_owner_name || exit 1; owner=$REPLY
+  held= ok=0
   vmq_lock || exit 1
-  { vmq_sync $owner && { ticket_ok=1; k=$REPLY; held=${Q_held[$k]:-} } } always { vmq_unlock }
-  # On a VM_QUEUE_TICKET refusal vmq_ticket_ok wrote the reason to stderr
-  (( ticket_ok )) || exit 1
+  { vmq_sync $owner && { ok=1; k=$REPLY; held=${Q_held[$k]:-} } } always { vmq_unlock }
+  # On a VM_QUEUE_TICKET refusal (vmq_ticket_ok) or a queue that could not be read (vmq_load, vmq_ps) the reason is on stderr
+  (( ok )) || exit 1
   [[ -n $held ]] || { print -u2 "vmq: no target held (owner $owner)"; exit 1 }
   print -r -- $held
   ;;
@@ -341,28 +393,34 @@ ticket)
   # is this owner's turn (vmq_touch is not called). vmq_purge (writes the time of turns judged holdMax) and vmq_commit (takes an
   # assigned waiting turn) inside vmq_settle run here too. With that key in VM_QUEUE_TICKET, later vmq_require, vmq release and
   # the rest apply only to that turn (vmq_ticket_ok in lib/vmq.zsh)
-  owner=$(vmq_owner) || exit 1
+  vmq_owner_name || exit 1; owner=$REPLY
+  ok=0
   vmq_lock || exit 1
-  { vmq_settle $owner; k=$REPLY } always { vmq_unlock }
+  { vmq_settle $owner && { ok=1; k=$REPLY } } always { vmq_unlock }
+  (( ok )) || exit 1
   [[ -n $k ]] || { print -u2 "vmq: no turn (owner $owner)"; exit 1 }
   print -r -- $k
   ;;
 release)
-  owner=$(vmq_owner) || exit 1
+  # Reads the turn files alone: releasing judges no process, so a process list that cannot be read does not keep a turn
+  vmq_owner_name || exit 1; owner=$REPLY
   vms=("$@"); (( ${#vms} )) || vms=(${(k)VMQ_HOST})
-  gone=() ticket_ok=1
+  gone=() ok=1
   vmq_lock || exit 1
   {
-    vmq_scan
-    k=$(vmq_key $owner)
-    # When VM_QUEUE_TICKET differs from the current turn no file is removed (vmq_ticket_ok writes the reason to stderr)
-    if ! vmq_ticket_ok $owner "$k"; then
-      ticket_ok=0
+    k=
+    # When a turn file cannot be read (vmq_load writes the reason) or VM_QUEUE_TICKET differs from the current turn
+    # (vmq_ticket_ok writes the reason), no file is removed
+    if ! { vmq_load && vmq_scan }; then
+      ok=0
+    elif vmq_key $owner; k=$REPLY; ! vmq_ticket_ok $owner "$k"; then
+      ok=0
     elif [[ -n $k ]]; then
-      left=()
+      left=() drop=()
       for vm in ${=Q_vms[$k]}; do
-        if (( ${vms[(Ie)$vm]} )); then rm -f -- "$VMQ_DIR/$vm/$k"; gone+=($vm); else left+=($vm); fi
+        if (( ${vms[(Ie)$vm]} )); then drop+=("$VMQ_DIR/$vm/$k"); gone+=($vm); else left+=($vm); fi
       done
+      vmq_remove $drop
       # A partial release narrows held and need to the targets left (so the released ones are not waited for again)
       if (( ${#left} && ${#gone} )) && [[ -n ${Q_held[$k]} ]]; then
         for vm in $left; do vmq_rewrite "$VMQ_DIR/$vm/$k" need="$left" held="$left"; done
@@ -370,20 +428,31 @@ release)
     fi
     (( ${#gone} )) && vmq_log "released $owner ${(j: :)gone}"
   } always { vmq_unlock }
-  (( ticket_ok )) || exit 1
+  (( ok )) || exit 1
   (( ${#gone} )) && print "released: ${(j:, :)gone}" || print "nothing to release (owner $owner)"
   ;;
 status)
   as_json=0; [[ ${1:-} == --json ]] && { as_json=1; shift }
   vms=("$@"); (( ${#vms} )) || vms=(${(ok)VMQ_HOST})
-  me=$(vmq_owner 2>/dev/null || print -)
+  me=-; vmq_owner_name 2>/dev/null && me=$REPLY
+  ok=0
   vmq_lock || exit 1
-  { vmq_purge; vmq_scan; vmq_plan } always { vmq_unlock }
-  (( as_json )) && { status_json; exit 0 }
+  { vmq_load && vmq_load_procs && vmq_purge && vmq_scan && { vmq_plan; ok=1 } } always { vmq_unlock }
+  (( ok )) || exit 1
+  (( as_json )) && { status_json; exit }
+  # A turn file without a vmq line was last written by a vmq before 0.5.0: old_writer <file> → REPLY (empty, or a note naming
+  # the session that wrote it, which runs that old vmq until it restarts)
+  old_writer() {
+    vmq_get $1 vmq && { REPLY=; return 0 }
+    vmq_get $1 session
+    REPLY=", last written by a vmq before 0.5.0${REPLY:+ (session $REPLY)}"
+  }
   for vm in $vms; do
     host=${VMQ_HOST[$vm]:-?}
     vmq_tickets $vm
-    hk=$(vmq_holder $vm)
+    files=()
+    for f in $reply; do (( ${+Q_text[$f]} )) && files+=($f); done
+    vmq_holder $vm; hk=$REPLY
     if [[ -z $hk ]]; then
       line="$vm ($host): free"
       [[ ${Q_busy[$vm]:-} == "~"* ]] && line+=", reserved by long-waiting turn ${${Q_busy[$vm]#\~}#*-}"
@@ -391,9 +460,12 @@ status)
       print -r -- $line
     else
       # When the file of a target in held is gone (a turn left by an older per-file vmq_purge), read the turn's remaining file
-      f="$VMQ_DIR/$vm/$hk"; [[ -f $f ]] || f=${Q_file[$hk]}
-      o=$(vmq_key_owner $hk); l=$(vmq_field $f label); c=$(vmq_field $f created)
-      mark=""; [[ $o == $me ]] && mark=" ← this session"
+      f="$VMQ_DIR/$vm/$hk"; (( ${+Q_text[$f]} )) || f=${Q_file[$hk]}
+      vmq_key_owner $hk; o=$REPLY
+      vmq_get $f label; l=$REPLY
+      vmq_get $f created; c=$REPLY; [[ $c == <-> ]] || c=$EPOCHSECONDS
+      old_writer $f; mark=$REPLY
+      [[ $o == $me ]] && mark+=" ← this session"
       # Expiry is judged per turn (the same vmq_key_expiry as vmq_purge), so every target line of a turn shows the same expiry
       vmq_key_expiry $hk ${=Q_vms[$hk]}
       if [[ ${Q_exp[1]} == holdMax ]]; then
@@ -404,11 +476,14 @@ status)
       print "$vm ($host): held by $o${l:+ ($l)}, held together ${Q_held[$hk]}, registered $(( EPOCHSECONDS - c )) s ago, $lease_line$mark"
     fi
     i=1
-    for f in $reply; do
+    for f in $files; do
       k=${f:t}
       [[ $k == $hk ]] && continue
-      o=$(vmq_key_owner $k); l=$(vmq_field $f label); c=$(vmq_field $f created)
-      mark=""; [[ $o == $me ]] && mark=" ← this session"
+      vmq_key_owner $k; o=$REPLY
+      vmq_get $f label; l=$REPLY
+      vmq_get $f created; c=$REPLY; [[ $c == <-> ]] || c=$EPOCHSECONDS
+      old_writer $f; mark=$REPLY
+      [[ $o == $me ]] && mark+=" ← this session"
       print "  waiting $i: $o${l:+ ($l)}, request ${Q_need[$k]}, registered $(( EPOCHSECONDS - c )) s ago$mark"
       (( i++ ))
     done
@@ -424,7 +499,7 @@ run)
   done
   (( ${#specs} && ${#cmdline} )) || usage
   expand_groups $specs || exit 1
-  owner=$(vmq_owner) || exit 1
+  vmq_owner_name || exit 1; owner=$REPLY
   register_wait $owner 0 $groups; rc=$?
   (( rc == 1 )) && exit 1
   mine=$(( rc == 0 ))
@@ -445,10 +520,12 @@ run)
   hold $owner 0 || { run_release; exit 1 }
   granted=$REPLY
   # This process holds the turn while the command runs (so it does not expire even if the command never calls vmq_require).
-  # Without the lock the turn is released before exiting: it is held now, and nothing else would release it before its lease
-  # ran out (seen in tests/pair.zsh on CI runners)
+  # Without the lock, or when the queue cannot be read to write this process into the turn, the turn is released before
+  # exiting: it is held now, and nothing else would release it before its lease ran out (seen in tests/pair.zsh on CI runners)
   vmq_lock || { run_release; exit 1 }
-  { vmq_sync $owner; vmq_attach $REPLY $$ } always { vmq_unlock }
+  ok=0
+  { vmq_sync $owner && vmq_attach $REPLY $$ && ok=1 } always { vmq_unlock }
+  (( ok )) || { print -u2 "vmq: the command was not started because this process could not be written into the turn (the reason is above). The turn was released"; run_release; exit 1 }
   VM_QUEUE_RUN=$run_id VM_QUEUE_GRANTED=$granted "${cmdline[@]}"; rc=$?
   run_release
   exit $rc
@@ -459,7 +536,7 @@ ended)
   # `expired 2026-10-23 07:13:08 -`. Exit 1 when this owner took it again afterwards or no ended turn is found. A chain
   # watcher calls this to tell a turn its chain released from one removed by expiry.
   vm=${1:?target}; [[ -n ${VMQ_HOST[$vm]:-} ]] || { print -u2 "vmq: unknown target: $vm"; exit 1 }
-  owner=$(vmq_owner) || exit 1
+  vmq_owner_name || exit 1; owner=$REPLY
   [[ -r $VMQ_DIR/log ]] || { print -u2 "vmq: no queue log: $VMQ_DIR/log"; exit 1 }
   awk -v vm=$vm -v me=$owner '
     # held <owner> <target>…[ (label)] · released <owner> <target>… · expired <target> <owner> (…) · force-released <target>… <owner> (by …)
@@ -481,19 +558,26 @@ ended)
   ' "$VMQ_DIR/log" || { print -u2 "vmq: no ended turn on $vm (owner $owner, log $VMQ_DIR/log)"; exit 1 }
   ;;
 force-release)
+  # Reads the turn files alone (a process list that cannot be read does not keep a turn the user removes)
   vm=${1:?target}; [[ -n ${VMQ_HOST[$vm]:-} ]] || { print -u2 "vmq: unknown target: $vm"; exit 1 }
+  by=-; vmq_owner_name 2>/dev/null && by=$REPLY
+  rc=0
   vmq_lock || exit 1
   {
-    vmq_scan
-    hk=$(vmq_holder $vm)
-    if [[ -n $hk ]]; then
-      for v in ${=Q_vms[$hk]}; do rm -f -- "$VMQ_DIR/$v/$hk"; done
-      vmq_log "force-released ${Q_vms[$hk]} $(vmq_key_owner $hk) (by $(vmq_owner 2>/dev/null || print -))"
-      print "force-released: ${Q_vms[$hk]} of $(vmq_key_owner $hk)"
+    if ! { vmq_load && vmq_scan }; then
+      rc=1
+    elif vmq_holder $vm; hk=$REPLY; [[ -n $hk ]]; then
+      drop=()
+      for v in ${=Q_vms[$hk]}; do drop+=("$VMQ_DIR/$v/$hk"); done
+      vmq_remove $drop
+      vmq_key_owner $hk
+      vmq_log "force-released ${Q_vms[$hk]} $REPLY (by $by)"
+      print "force-released: ${Q_vms[$hk]} of $REPLY"
     else
       print "$vm: no turn holds it"
     fi
   } always { vmq_unlock }
+  exit $rc
   ;;
 init)
   # Creates the data folder and a target list holding only its header comment. An existing list is left as it is

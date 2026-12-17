@@ -41,6 +41,10 @@ jobs:
         run: zsh tests/run-signal.zsh bin/vmq "$RUNNER_TEMP/run-signal"
       - name: Same owner's commands (tests/same-owner.zsh)
         run: zsh tests/same-owner.zsh bin/vmq "$RUNNER_TEMP/same-owner"
+      - name: Reads and read failures (tests/reads.zsh)
+        run: zsh tests/reads.zsh bin/vmq "$RUNNER_TEMP/reads"
+      - name: Hand-over to the installed version (tests/handoff.zsh)
+        run: zsh tests/handoff.zsh bin/vmq "$RUNNER_TEMP/handoff"
 
   # Native Windows: Git Bash on the runner. The runner's own jq (Chocolatey) and zstd (C:\tools\zstd) are taken off PATH, so
   # vmq-setup runs the paths a user's Windows takes: zstd.exe downloaded, zsh and its DLLs from MSYS2, jq.exe from its release.
@@ -87,6 +91,10 @@ jobs:
         run: zsh tests/run-signal.zsh bin/vmq "$(cygpath -u "$RUNNER_TEMP")/run-signal"
       - name: Same owner's commands (tests/same-owner.zsh)
         run: zsh tests/same-owner.zsh bin/vmq "$(cygpath -u "$RUNNER_TEMP")/same-owner"
+      - name: Reads and read failures (tests/reads.zsh)
+        run: zsh tests/reads.zsh bin/vmq "$(cygpath -u "$RUNNER_TEMP")/reads"
+      - name: Hand-over to the installed version (tests/handoff.zsh)
+        run: zsh tests/handoff.zsh bin/vmq "$(cygpath -u "$RUNNER_TEMP")/handoff"
 
   # Windows with WSL: Ubuntu in WSL, set up by vmq-setup as root (apt-get), the checkout under /mnt like a Windows folder.
   # GitHub-hosted Windows runners did not start a WSL 2 VM (the distribution install ran 30 min without finishing, run

@@ -10,6 +10,8 @@ The vmq mod opens it when a session starts and none is live (option `autoStartMa
 
 `bin/vmq-main` checks `claude agents --json` under a lock (`$VMQ_DATA/.vmq-main.flock`, an fcntl lock), so sessions that start together open one. When a live session named `vmq-main` exists it opens none. When none is live and `claude agents --json --all` lists an ended background session named `vmq-main` in `$VMQ_DATA` (for instance after Claude Code retires an idle background session), it resumes the latest one under the same id instead of opening another.
 
+A session keeps the plugin version it started with. After `claude plugin update`, the user or another session runs `vmq-main --restart` (README "The vmq-main session"). Do not run it in this session: it stops this session, and the process that would resume it ends with it.
+
 | Value | Set to | When it differs |
 |---|---|---|
 | Session name | `vmq-main` | Other sessions' SendMessage and the mod's verdict prompts reach this session by name. With another name neither reaches it |
@@ -33,6 +35,8 @@ Address the other session by its name both when sending and when replying. The `
 2. Writes reservations and priorities into `$VMQ_DATA/reservations.tsv` (format: README "Reservations") when the user or a project's main session asks. When reservations overlap, ask the user.
 3. When a turn breaks a reservation (another project holds or waits for a reserved target), tells the main session of the project that made the turn to release it or change its request. The owner of a turn is a `CLAUDE_CODE_SESSION_ID`, or a name set with `VM_QUEUE_OWNER`; the turn's `session` in `vmq status --json` is the session id in both cases (`null` outside Claude Code). `claude agents --json --all` gives that session's name and working folder.
 4. The mod checks every 30 seconds (README "The mod"). Do not create a scheduled check of your own.
+
+5. A turn that `vmq status` marks "last written by a vmq before 0.5.0" (`vmq` is `null` in `vmq status --json`) was written by a session that runs an older vmq. Tell the main session of that turn's project that the session should restart (a session keeps the plugin version it started with) and name the session (`session`). Do not force-release it for that reason. A vmq refused with "the queue … is in format N, written by a newer vmq" needs the same restart.
 
 Read when needed: README "Rules", "status --json" and "Reservations", the target list `$VMQ_DATA/resources.tsv`, `vmq ended <target>`, the queue log.
 

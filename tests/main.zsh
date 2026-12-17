@@ -6,6 +6,10 @@
 #   3 retired background sessions: resumes the latest ended background vmq-main in VMQ_DATA with only --bg --resume <uuid>
 #   4 ineligible ended sessions (other folder or non-background): opens a new session instead of resuming them
 #   5 untrusted folder refusal: exits 1 and prints the trust command naming VMQ_DATA
+#   6 --restart: stops the live vmq-main, waits until its process has ended and resumes it in place; a live vmq-main that is
+#     not a background session is not stopped
+# The mock's claude stop sets the session's pid to null at once and ends its process (a sleep the test started) 1 s later, and
+# its resume starts a copy while that process still runs, as Claude Code did on 2026-12-16.
 set -u
 M=${1:?vmq-main path}; D=${2:?test folder}
 rm -rf "$D"; mkdir -p "$D/bin" "$D/data"
@@ -25,6 +29,25 @@ agents="$VMQ_TEST_DIR/agents.json"
 last_call="$VMQ_TEST_DIR/last-call"
 native() { if [[ $OSTYPE == (cygwin|msys)* ]]; then cygpath -w -- "$1"; else print -r -- "$1"; fi }
 
+ops="$VMQ_TEST_DIR/ops"
+# A process that is no child of this mock or the test, so it is reaped when it ends: orphan_sleep → its pid
+orphan_sleep() { zsh -c 'sleep 300 >/dev/null 2>&1 & print $!' }
+
+if [[ ${1:-} == stop ]]; then
+  print -r -- "stop ${2:-}" >> "$ops"
+  real=$(jq -r --arg id "${2:-}" '.[] | select(.id == $id) | .realPid // empty' "$agents")
+  jq -e --arg id "${2:-}" 'any(.id == $id)' "$agents" >/dev/null || { print -u2 -- "no background session ${2:-}"; exit 1 }
+  jq --arg id "${2:-}" 'map(if .id == $id then .pid = null else . end)' "$agents" > "$agents.tmp" && mv "$agents.tmp" "$agents"
+  [[ -n $real ]] && { (sleep 1; kill $real 2>/dev/null) >/dev/null 2>&1 & }
+  exit 0
+fi
+
+if [[ ${1:-} == rm ]]; then
+  print -r -- "rm ${2:-}" >> "$ops"
+  jq --arg id "${2:-}" 'map(select(.id != $id))' "$agents" > "$agents.tmp" && mv "$agents.tmp" "$agents"
+  exit 0
+fi
+
 if [[ ${1:-} == agents && ${2:-} == --json ]]; then
   if [[ ${3:-} == --all ]]; then
     cat "$agents"
@@ -42,10 +65,11 @@ if [[ ${1:-} == --bg ]]; then
   fi
   if [[ ${2:-} == --resume ]]; then
     local sid=${3:-} short=${3[1,8]}
-    if [[ ${MOCK_FORCE_COPY:-0} == 1 ]] || (( $# != 3 )); then
+    local real=$(jq -r --arg sid "$sid" '.[] | select(.sessionId == $sid) | .realPid // empty' "$agents")
+    if [[ ${MOCK_FORCE_COPY:-0} == 1 ]] || (( $# != 3 )) || { [[ -n $real ]] && kill -0 $real 2>/dev/null }; then
       print -u2 -- "note: background session $short keeps its own saved options, so the flags you passed started a copy as deadbeef."
-      local cwd=$(native "${PWD:A}")
-      jq --arg cwd "$cwd" '. + [{id:"deadbeef",sessionId:"deadbeef-0000-0000-0000-000000000000",name:null,pid:9999,kind:"background",startedAt:999,status:"idle",cwd:$cwd}]' "$agents" > "$agents.tmp" && mv "$agents.tmp" "$agents"
+      local cwd=$(native "${PWD:A}") cp=$(orphan_sleep)
+      jq --arg cwd "$cwd" --argjson cp $cp '. + [{id:"deadbeef",sessionId:"deadbeef-0000-0000-0000-000000000000",name:null,pid:$cp,realPid:$cp,kind:"background",startedAt:999,status:"idle",cwd:$cwd}]' "$agents" > "$agents.tmp" && mv "$agents.tmp" "$agents"
       print -r -- "deadbeef"
       exit 0
     fi
@@ -95,10 +119,12 @@ check "3. resume exits 0 and prints only session id on stdout" '(( rc == 0 )) &&
 check "3. resume passes only --bg --resume <uuid> (no flags, no prompt)" '[[ $(<"$D/last-call") == $expected_call ]]'
 check "3. resume wakes target in place without creating a new session" '(( $(jq "length" "$D/agents.json") == 4 )) && (( $(jq -r ".[] | select(.id == \"bbbbbbbb\") | .pid" "$D/agents.json") == 4242 ))'
 
-# 3b. Copy fallback from claude --bg --resume is detected and fails immediately
+# 3b. Copy fallback from claude --bg --resume is detected, and the copy is stopped and removed
 jq 'map(if .id == "bbbbbbbb" then .pid = null else . end)' "$D/agents.json" > "$D/agents.tmp" && mv "$D/agents.tmp" "$D/agents.json"
+rm -f "$D/ops"
 out=$(MOCK_FORCE_COPY=1 "$M" 2>"$D/err"); rc=$?
 check "3b. started-a-copy note from --resume is rejected" '(( rc == 1 )) && grep -q "could not resume" "$D/err"'
+check "3b. the copy is stopped and removed" 'grep -qx "stop deadbeef" "$D/ops" && grep -qx "rm deadbeef" "$D/ops" && ! jq -e "any(.id == \"deadbeef\")" "$D/agents.json" >/dev/null && grep -q "was stopped and removed" "$D/err"'
 
 # 4. Only ineligible ended sessions exist -> opens a new background session
 jq -n --arg cwd "$data_cwd" '[
@@ -113,6 +139,22 @@ check "4. ineligible ended sessions cause fresh start" '(( rc == 0 )) && [[ $out
 print -r -- '[]' > "$D/agents.json"
 out=$(MOCK_UNTRUSTED=1 "$M" 2>"$D/err"); rc=$?
 check "5. untrusted folder exits 1 and names VMQ_DATA" '(( rc == 1 )) && grep -q "does not trust $VMQ_DATA" "$D/err"'
+
+# 6. --restart. The live session's process is a sleep this test starts outside its own children, so it is reaped when it ends
+spid=$(zsh -c 'sleep 300 >/dev/null 2>&1 & print $!')
+jq -n --arg cwd "$data_cwd" --argjson p $spid '[
+  {id:"eeeeeeee",sessionId:"eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",name:"vmq-main",pid:$p,realPid:$p,kind:"background",startedAt:500,status:"idle",cwd:$cwd}
+]' > "$D/agents.json"
+rm -f "$D/last-call" "$D/ops"
+out=$("$M" --restart 2>"$D/err"); rc=$?
+expected_call=$'--bg\n--resume\neeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee'
+check "6. --restart exits 0 (got $rc) and resumes the same session in place" '(( rc == 0 )) && [[ $out == eeeeeeee && $(<"$D/last-call") == $expected_call ]] && (( $(jq "length" "$D/agents.json") == 1 ))'
+check "6. --restart stopped it and waited until its process ended" 'grep -qx "stop eeeeeeee" "$D/ops" && ! kill -0 $spid 2>/dev/null'
+kill $spid 2>/dev/null
+jq -n --arg cwd "$data_cwd" '[{id:null,sessionId:"ffffffff-ffff-ffff-ffff-ffffffffffff",name:"vmq-main",pid:4343,kind:"interactive",startedAt:600,status:"idle",cwd:$cwd}]' > "$D/agents.json"
+rm -f "$D/last-call" "$D/ops"
+out=$("$M" --restart 2>"$D/err"); rc=$?
+check "6. --restart with a live vmq-main that is not a background session exits 1 and stops nothing" '(( rc == 1 )) && grep -q "not a background session" "$D/err" && [[ ! -e "$D/ops" && ! -e "$D/last-call" ]]'
 
 print "$ok right, $bad wrong"
 (( bad == 0 ))

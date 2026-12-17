@@ -1,6 +1,6 @@
 #!/bin/zsh
-# Opens the session vmq-main: vmq-main [--if-absent]. Its role is VMQ-MAIN.md; why each value below is set is in that file's
-# "Opening it" table.
+# Opens the session vmq-main: vmq-main [--if-absent | --restart]. Its role is VMQ-MAIN.md; why each value below is set is in that
+# file's "Opening it" table.
 # When `claude agents --json` lists a live session (one with a pid) named vmq-main, this does not open another. Without
 # --if-absent it writes that session's id (what claude attach and claude stop take for a background session, else -), session
 # id, pid, status and cwd to stderr and exits 1; with --if-absent it exits 0 and prints nothing (the vmq mod starts it this way).
@@ -8,52 +8,123 @@
 # ($VMQ_DATA, lib/paths.zsh), it resumes the latest one under the same id (`claude --bg --resume <sessionId>`, with no extra
 # flags or prompt so Claude Code wakes it with its saved options instead of starting a copy); when none exists, it opens a new
 # background session there. It prints claude --bg's stdout (the session id) and waits until the session is listed as live.
+# --restart first stops the live background session named vmq-main (claude stop <id>) and waits until its process has ended (at
+# most 60 s), then resumes it as above. A session keeps the plugin version it started with, so after `claude plugin update`
+# this makes vmq-main run the installed version. The resume waits for the process to end because a resume started before
+# that starts a copy under a new id. Measured on 2026-12-16 in 5 of 5 rounds: claude stop returned after 0.35 to 0.44 s, the
+# process ended 0.81 to 1.04 s after the stop started, and the resume started then woke the session in place (done at 1.16 to
+# 1.46 s). A live vmq-main that is not a background session (id -) is not stopped: this exits 1.
+# When a resume starts a copy anyway ("copy as <id>" on its stderr), the copy is stopped and removed (claude stop, claude rm) so
+# no second session runs under the name, and the exit code is 1.
 # Several sessions can start at once and each run this. The check and the open happen under one lock ($VMQ_DATA/.vmq-main.flock,
 # an fcntl lock taken with zsystem flock), held until the new session is listed, so only one session is opened. The kernel
 # releases it when this process ends.
 # The role text is not given here: the vmq mod adds VMQ-MAIN.md to the system prompt of the session named vmq-main
 # (hooks/register.tsx), so it stays after /clear and compact.
-# Exit codes: 0 opened (or already open with --if-absent), 1 already open, lock not obtained, or claude or jq failed.
+# Exit codes: 0 opened (or already open with --if-absent), 1 already open, lock not obtained, the session did not stop, a copy
+# was started, or claude or jq failed, 2 usage.
 set -uo pipefail
 setopt extendedglob
 zmodload zsh/datetime
 zmodload zsh/system
 
-readonly name=vmq-main
+# A copy that is not the installed one runs the installed bin/vmq-main instead, with the same arguments (vmq_installed in
+# lib/paths.zsh)
 source "${0:A:h:h}/lib/paths.zsh"
+vmq_installed "${0:A:h:h}" && [[ -x $REPLY/bin/vmq-main ]] && VMQ_INSTALLED=1 exec "$REPLY/bin/vmq-main" "$@"
+
+readonly name=vmq-main
 readonly data=$VMQ_DATA
 readonly lock=$data/.vmq-main.flock
-if_absent=0; [[ ${1:-} == --if-absent ]] && if_absent=1
+mode=open
+case ${1:-} in
+'') ;;
+--if-absent) mode=if-absent ;;
+--restart) mode=restart ;;
+*) print -u2 -- "usage: vmq-main [--if-absent | --restart]"; exit 2 ;;
+esac
+
+# The output of claude agents --json [--all]: agents [--all]
+agents() { claude agents --json "$@" || { print -u2 -- "vmq-main: claude agents --json $* failed"; return 1 } }
 
 # Live sessions named vmq-main, one line each, or nothing
 running() {
-  local agents
-  agents=$(claude agents --json) || { print -u2 -- "vmq-main: claude agents --json failed"; return 1 }
-  print -r -- "$agents" | jq -r --arg name $name \
+  local out
+  out=$(agents) || return 1
+  print -r -- "$out" | jq -r --arg name $name \
     '.[] | select(.name == $name and .pid != null) | "id \(.id // "-") · session \(.sessionId) · pid \(.pid) · \(.status // "-") · \(.cwd)"' \
     || { print -u2 -- "vmq-main: could not read the output of claude agents --json with jq"; return 1 }
+}
+
+# Live sessions named vmq-main as `<id> <pid>` lines (id - for one that is not a background session), or nothing
+running_ids() {
+  local out
+  out=$(agents) || return 1
+  print -r -- "$out" | jq -r --arg name $name '.[] | select(.name == $name and .pid != null) | "\(.id // "-") \(.pid)"' \
+    || { print -u2 -- "vmq-main: could not read the output of claude agents --json with jq"; return 1 }
+}
+
+# The pid of the live session with that id, or nothing: pid_of <id>
+pid_of() {
+  local out
+  out=$(agents) || return 1
+  print -r -- "$out" | jq -r --arg id $1 '.[] | select(.id == $id and .pid != null) | .pid' \
+    || { print -u2 -- "vmq-main: could not read the output of claude agents --json with jq"; return 1 }
+}
+
+# Whether a process runs: alive <pid>. Git Bash (OSTYPE cygwin or msys) lists Windows processes with ps -W, whose first column
+# is the MSYS process id (the Windows one for a program that is not an MSYS program) and fourth the Windows process id; kill -0
+# there reaches MSYS processes only.
+alive() {
+  if [[ $OSTYPE == (cygwin|msys)* ]]; then
+    ps -W | awk -v p=$1 'NR > 1 && ($1 == p || $4 == p) { found = 1 } END { exit !found }'
+  else
+    kill -0 $1 2>/dev/null
+  fi
+}
+
+# Stops a background session and waits until its process has ended: stop_session <id> <pid> (pid empty: no wait). 1 when claude
+# stop failed or the process still runs after 60 s.
+stop_session() {
+  local id=$1 pid=$2 err i
+  err=$(claude stop $id 2>&1 >/dev/null) || { print -u2 -r -- "vmq-main: claude stop $id failed: ${${err%%$'\n'*}:-no output}"; return 1 }
+  [[ -n $pid ]] || return 0
+  for i in {1..240}; do
+    alive $pid || return 0
+    sleep 0.25
+  done
+  print -u2 -r -- "vmq-main: the process of session $id (pid $pid) still runs 60 s after claude stop"
+  return 1
 }
 
 native() { if [[ $OSTYPE == (cygwin|msys)* ]]; then cygpath -w -- "$1"; else print -r -- "$1"; fi }
 
 # Full sessionId of the latest ended background session named vmq-main in the current folder ($data), or nothing
 resumable() {
-  local agents cwd real
+  local out cwd real
   cwd=$(native "$PWD") || return 1
   real=$(native "${PWD:A}") || return 1
-  agents=$(claude agents --json --all) || { print -u2 -- "vmq-main: claude agents --json --all failed"; return 1 }
-  print -r -- "$agents" | jq -r --arg name $name --arg cwd "$cwd" --arg real "$real" \
+  out=$(agents --all) || return 1
+  print -r -- "$out" | jq -r --arg name $name --arg cwd "$cwd" --arg real "$real" \
     '[ .[] | select(.name == $name and .pid == null and .kind == "background" and (.cwd == $cwd or .cwd == $real) and ((.sessionId // "") | test("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"))) ] | sort_by(.startedAt // 0) | last | .sessionId // empty' \
     || { print -u2 -- "vmq-main: could not read the output of claude agents --json --all with jq"; return 1 }
 }
 
-mkdir -p "$data" || exit 1
+[[ -d $data ]] || mkdir -p "$data" || exit 1
 [[ -e $lock ]] || : >> "$lock" || exit 1
 # The kernel releases this fcntl lock when this process ends, on every exit path
 zsystem flock -t 60 -f lock_fd "$lock" || { print -u2 -- "vmq-main: could not get the lock in 60 s ($lock)"; exit 1 }
+if [[ $mode == restart ]]; then
+  ids=$(running_ids) || exit 1
+  for line in ${(f)ids}; do
+    id=${line% *} pid=${line##* }
+    [[ $id != - ]] || { print -u2 -r -- "vmq-main: the live vmq-main (pid $pid) is not a background session, so it was not restarted. Quit it, then run vmq-main"; exit 1 }
+    stop_session $id $pid || exit 1
+  done
+fi
 found=$(running) || exit 1
 if [[ -n $found ]]; then
-  (( if_absent )) && exit 0
+  [[ $mode == if-absent ]] && exit 0
   print -u2 -- "vmq-main: already open, not opening another"
   print -u2 -r -- "$found"
   exit 1
@@ -86,7 +157,14 @@ if (( rc != 0 )); then
   exit 1
 fi
 if [[ -n $saved && $err == *started\ a\ *copy\ as\ * ]]; then
+  # The id after "copy as ", up to the first character that is not a letter or digit
+  copy=${${err##*copy as }%%[^A-Za-z0-9]*}
   print -u2 -r -- "vmq-main: could not resume $saved in place: ${${err%%$'\n'*}:-}"
+  [[ -n $copy ]] || exit 1
+  cpid=$(pid_of $copy) || exit 1
+  stop_session $copy "$cpid" || exit 1
+  rmerr=$(claude rm $copy 2>&1 >/dev/null) || { print -u2 -r -- "vmq-main: claude rm $copy failed: ${${rmerr%%$'\n'*}:-no output}"; exit 1 }
+  print -u2 -r -- "vmq-main: the copy $copy was stopped and removed"
   exit 1
 fi
 print -r -- "$out"

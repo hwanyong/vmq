@@ -146,7 +146,7 @@ CLI 와 라이브러리가 읽습니다. Claude Code 안에서 `bin/vmq` 를 실
 | `vmq ended <대상>` | 그 대상에서 내 마지막 차례가 끝난 사건(`released` · `expired` · `force-released`) · 시각 · 그 뒤 잡은 소유자 |
 | `vmq force-release <대상>` | 그 대상을 잡은 차례를 지웁니다. 사용자가 지시할 때, 또는 쥔 프로세스가 끝난 차례에 `vmq-main` 이 씁니다 |
 | `vmq list` · `vmq init` · `vmq target add` · `vmq target remove` | 대상 목록(「대상」) |
-| `vmq paths [--json]` | 이 호스트에서 데이터 폴더 · 대상 목록 · 큐 · 캐시가 있는 곳 |
+| `vmq paths [--json]` | 이 호스트에서 데이터 폴더 · 대상 목록 · 큐 · 캐시가 있는 곳, 실행된 vmq 의 폴더(`root`)와 판 |
 | `vmq peek-check '<명령 한 줄>'` | 차례 없이 실행해도 되는 읽기인지 판별합니다 |
 | `/vmq` · `/vmq-main` | pane 을 엽니다 · `vmq-main` 세션을 엽니다 |
 | `vmq-setup [--check]` · `/vmq-setup` | vmq 에 필요한 것을 확인하고 설치합니다(「설정」) · Claude 에게 그 실행을 요청합니다 |
@@ -183,6 +183,9 @@ vmq_require TestServer || exit 1
 | 차례 고정 | `VM_QUEUE_TICKET=<키>` 를 주면 `vmq_require` · `vmq_keepalive` · `vmq_chain_of` · `vmq_chain_mark` · `vmq release` · `vmq mine` 이 그 차례에만 동작하므로, 뒷정리가 같은 소유자의 새 차례에 적용되지 않습니다 |
 | 도구의 판 | 부른 스크립트가 있는 git 작업 트리의 `main` 에 `.vmq-required`(줄 형식 `<커밋>\t<경로>\t<설명>`)가 있으면, HEAD 가 줄마다 그 커밋을 포함하거나 그 경로가 `main` 과 같을 때만 `vmq_require` 가 통과합니다. 오래된 작업 트리의 도구는 `main` 에 들어간 고침 없이 대상을 다루지 못합니다 |
 | 차례 없는 읽기 | `lib/peek.zsh` 가 읽기 명령과 인자 규칙을 갖습니다. 명령을 잇거나 파일에 쓰는 문법(`;` · `&` · `>` · `<` · 역따옴표 · `$(` · 줄바꿈)과 목록에 없는 명령은 접속하기 전에 거절합니다. 다른 소유자가 잡은 대상에서 읽은 값은 그 소유자가 다루는 도중의 상태이므로 시험 근거로 쓰지 않습니다 |
+| 읽기 실패 | 차례 파일이나 프로세스 목록(`ps`)을 읽지 못하면 vmq 는 큐를 바꾸지 않고 이유를 stderr 에 한 번 적습니다. 기다리는 `acquire` · `run` 은 2초 뒤 다시 읽고(기다림이 다 되면 종료 코드 75), `vmq_keepalive` 는 75 를, 다른 명령은 1 을 돌려줍니다. 0.5.0 전에는 읽지 못한 값을 빈 값으로 보았고, 빈 `procs` 줄 때문에 살아 있는 차례를 만료로 지웠습니다 |
+| 큐 형식 | `$VM_QUEUE_DIR/.format` 에 큐의 형식 번호가 있습니다. 0.5.0 부터 1 입니다(없으면 형식 0 이고, vmq 0.5.0 이 1 을 적습니다). 파일의 형식보다 낮은 형식만 아는 vmq 는 큐를 바꾸지 않고 종료 코드 1 로 끝나며, 두 형식 번호와 세션을 다시 시작하라는 문장을 적습니다. 차례 파일마다 그 파일을 마지막에 쓴 vmq 의 판이 `vmq=<판>` 줄로 있고, `vmq status` 는 이 줄이 없는 차례에 0.5.0 전의 vmq 가 마지막에 썼다고 표시합니다 |
+| 설치된 판 | Claude Code 세션은 시작할 때의 plugin 폴더를 PATH 에 두므로, `claude plugin update` 뒤에도 그 세션의 `vmq` 는 plugin 캐시의 옛 사본입니다. `<설정 폴더>/plugins/cache/` 아래의 vmq 가 `installed_plugins.json`(scope `user`)이 가리키는 사본이 아니면 설치된 사본을 실행합니다. `bin/vmq` · `bin/vmq-main` 은 같은 인자로 그것을 exec 하고, `lib/vmq.zsh` 는 설치된 `lib/vmq.zsh` 를 읽습니다. `VMQ_HOME` 이 있거나 vmq 가 plugin 캐시 밖(git checkout)에 있으면 하지 않습니다. 0.5.0 전의 vmq 에는 이 단계가 없으므로, 0.4.x 로 시작한 세션은 다시 시작할 때까지 0.4.x 를 실행합니다 |
 | 기록 | `$VM_QUEUE_DIR/log` 에 `registered` · `changed` · `held` · `released` · `expired` · `force-released` · `chain` · `target-added` · `target-removed` 를 한 줄씩 적습니다. 도구는 이 파일을 직접 읽지 않고 `vmq ended` 로 읽습니다 |
 
 ## status --json
@@ -191,11 +194,12 @@ vmq_require TestServer || exit 1
 
 | 필드 | 값 |
 |---|---|
-| `version` | 형식 판. 지금 1 |
+| `version` | 이 JSON 형식의 판. 지금 1 |
+| `format` | 큐의 형식 번호(`.format`, 「규칙」) |
 | `now` · `lease` · `holdMax` · `starve` | 판정한 시각(epoch 초)과 상한(초) |
 | `owner` | 부른 쪽의 소유자, 없으면 `null` |
 | `targets[]` | 대상마다 `name` · `host` · `roles[]` · `os`(`-` 이면 `null`) · `holder`(키 또는 `null`) · `assigned` · `reserved` · `waiting[]` |
-| `requests[]` | 준 대상에 파일이 있는 차례마다 `key`(`<일련번호>-<소유자>`) · `seq` · `owner` · `session`(차례를 등록한 셸의 `CLAUDE_CODE_SESSION_ID`, Claude Code 밖이면 `null`) · `isMine` · `label` · `need[]` · `targets[]` · `held[]` · `assigned[]` · `created` · `active` · `procs[]` · `alive[]` · `expiry` |
+| `requests[]` | 준 대상에 파일이 있는 차례마다 `key`(`<일련번호>-<소유자>`) · `seq` · `owner` · `session`(차례를 등록한 셸의 `CLAUDE_CODE_SESSION_ID`, Claude Code 밖이면 `null`) · `isMine` · `label` · `need[]` · `targets[]` · `held[]` · `assigned[]` · `created` · `active` · `procs[]` · `alive[]` · `expiry` · `vmq`(그 차례를 마지막에 쓴 vmq 의 판, 0.5.0 전이면 `null`) |
 | `expiry` | `basis` 가 `holdMax`(쥔 프로세스가 살아 있어 `active` 에서 `holdMax` 초에 만료) 또는 `lease`(마지막 활동에서 `lease` 초에 만료), `seconds` 는 남은 초, `since` 는 그 기준에서 지난 초 |
 
 ## 예약
@@ -238,6 +242,8 @@ mod 를 로드한 뒤 첫 읽기는 목록만 채웁니다. 그 뒤 새 판정�
 
 자동(`autoStartMain`) · `/vmq-main` · 셸의 `vmq-main` 으로 엽니다. `bin/vmq-main` 은 잠금 안에서 살아 있는 `vmq-main` 을 확인하므로, 세션 여럿이 함께 시작해도 하나만 열립니다. 이름 `vmq-main`(다른 세션이 이 이름으로 보냅니다) · 권한 모드 `bypassPermissions`(권한 모드가 다른 세션의 메시지는 승인을 기다립니다) · 작업 폴더 `$VMQ_DATA` 로 엽니다. 같은 이름의 세션이 둘이 되면 나중 세션은 역할 대신 경고를 받습니다.
 
+`vmq-main --restart` 는 살아 있는 background `vmq-main` 을 멈추고(`claude stop`), 그 프로세스가 끝날 때까지(최대 60초) 기다린 뒤 같은 id 로 이어 엽니다. 세션은 시작할 때의 plugin 판을 그대로 쓰므로, `claude plugin update` 뒤에 이것을 실행해야 `vmq-main` 이 설치된 판을 실행합니다. 셸이나 다른 세션에서 실행합니다. `vmq-main` 이 자기에게 실행하면 이어 여는 프로세스가 함께 끝납니다. 이어 열기가 그래도 새 id 의 사본을 열면 `bin/vmq-main` 은 그 사본을 멈추고 지운 뒤(`claude stop` · `claude rm`) 종료 코드 1 로 끝납니다.
+
 데이터 폴더를 아직 신뢰하지 않았으면 `claude --bg` 가 거절하고, `bin/vmq-main` 은 그 폴더와 실행할 명령을 stderr 한 줄로 적습니다(「설정」). mod 는 마지막 실패 줄을 `$VMQ_CACHE/vmq-main-failed.txt` 에 두고 줄이 새로울 때만 toast 를 보이므로, 같은 실패가 세션마다 보이지 않습니다.
 
 ## 시험
@@ -246,11 +252,16 @@ mod 를 로드한 뒤 첫 읽기는 목록만 채웁니다. 그 뒤 새 판정�
 
 ```sh
 zsh tests/peek.zsh                                        # 읽기 판별: 읽기 18가지 통과, 거절 33가지
+zsh tests/targets.zsh bin/vmq "$TMPDIR/vmq-t"              # vmq paths 와 대상 목록 명령(18가지)
+zsh tests/main.zsh bin/vmq-main "$TMPDIR/vmq-m"           # vmq-main 열기 · 이어 열기 · --restart(15가지)
+zsh tests/lock.zsh bin/vmq "$TMPDIR/vmq-l"                 # 큐 잠금(4가지)
 zsh tests/stress.zsh bin/vmq "$TMPDIR/vmq-s" "$TMPDIR/vmq-s.out"   # 소유자 10개 동시: 대상마다 최대 1
-zsh tests/pair.zsh bin/vmq "$TMPDIR/vmq-p"                 # 같은 Mac 의 server+client 짝(15가지)
-zsh tests/keepalive.zsh bin/vmq "$TMPDIR/vmq-k"            # 쥔 프로세스와 만료(11가지, 약 2분)
-zsh tests/run-signal.zsh bin/vmq "$TMPDIR/vmq-r"           # TERM · KILL 로 끝난 vmq run, 큐 잠금을 쥔 동안 포함(8가지)
+zsh tests/pair.zsh bin/vmq "$TMPDIR/vmq-p"                 # 같은 Mac 의 server+client 짝(16가지)
+zsh tests/keepalive.zsh bin/vmq "$TMPDIR/vmq-k"            # 쥔 프로세스와 만료(11가지, 약 70초)
+zsh tests/run-signal.zsh bin/vmq "$TMPDIR/vmq-r"           # TERM · KILL 로 끝난 vmq run, 큐 잠금을 쥔 동안 포함(9가지)
 zsh tests/same-owner.zsh bin/vmq "$TMPDIR/vmq-o"           # 한 소유자가 동시에 돌린 명령들(13가지)
+zsh tests/reads.zsh bin/vmq "$TMPDIR/vmq-d"                # 명령마다 시작하는 프로세스 수 · 읽기 실패 · 큐 형식(19가지, Git Bash 는 4번을 건너뜀)
+zsh tests/handoff.zsh bin/vmq "$TMPDIR/vmq-h"              # 설치된 판으로 넘기기(11가지, Git Bash 에서 12가지)
 ```
 
 모든 항목이 맞으면 종료 코드 0 입니다. 큐를 바꾸면 바꾼 줄을 복사본에서 일부러 깨 시험이 실패하는 것을 본 뒤 믿습니다.

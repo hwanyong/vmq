@@ -236,7 +236,7 @@ mod 를 로드한 뒤 첫 읽기는 목록만 채웁니다. 그 뒤 새 판정�
 
 `vmq-main` 은 큐를 지켜보는 background 세션 한 개입니다. 큐는 이 세션 없이도 돕니다. 이 세션은 예약을 적고, 예약에 어긋난 차례를 그 프로젝트의 관리 세션에 알리고, 만료가 가까운 차례를 알리고, 쥔 프로세스가 끝난 차례를 놓습니다. 역할 지시문은 `VMQ-MAIN.md` 이고, mod 가 이름이 `vmq-main` 인 세션의 시스템 프롬프트에 요청마다 넣으므로 `/clear` · compact 뒤에도 남습니다.
 
-자동(`autoStartMain`) · `/vmq-main` · 셸의 `vmq-main` 으로 엽니다. `bin/vmq-main` 은 잠금 안에서 살아 있는 `vmq-main` 을 확인하므로, 세션 여럿이 함께 시작해도 하나만 열립니다. 이름 `vmq-main`(다른 세션이 이 이름으로 보냅니다) · 권한 모드 `bypassPermissions`(권한 모드가 다른 세션의 메시지는 승인을 기다립니다) · 작업 폴더 `$VMQ_DATA` 로 엽니다. 같은 이름의 세션이 둘이 되면 나중 세션은 역할 대신 경고를 받습니다.
+자동(`autoStartMain`) · `/vmq-main` · 셸의 `vmq-main` 으로 엽니다. `bin/vmq-main` 은 잠금 안에서 살아 있는 `vmq-main` 을 확인하므로, 세션 여럿이 함께 시작해도 하나만 열립니다. `$VMQ_DATA` 에 끝난 background `vmq-main` 이 있으면 새로 열지 않고 가장 최근 것을 같은 id 로 다시 엽니다(resume). 그 resume 이 새 id 의 사본을 열면(`claude stop` 직후처럼 Claude Code 가 그 세션을 아직 실행 중으로 볼 때) 사본을 멈추고 지운 뒤 다시 시도하며, 최대 세 번입니다. `claude --bg` 에는 실행한 쪽의 PATH 에서 plugin `bin` 폴더를 뺀 값을 줍니다. 열린 세션은 그 PATH 를 물려받고 자기 plugin 폴더를 그 뒤에 붙이기 때문입니다. 새 vmq 판으로 다시 열려면 `claude stop <id>` 뒤 `vmq-main` 을 실행합니다. 이름 `vmq-main`(다른 세션이 이 이름으로 보냅니다) · 권한 모드 `bypassPermissions`(권한 모드가 다른 세션의 메시지는 승인을 기다립니다) · 작업 폴더 `$VMQ_DATA` 로 엽니다. 같은 이름의 세션이 둘이 되면 나중 세션은 역할 대신 경고를 받습니다.
 
 데이터 폴더를 아직 신뢰하지 않았으면 `claude --bg` 가 거절하고, `bin/vmq-main` 은 그 폴더와 실행할 명령을 stderr 한 줄로 적습니다(「설정」). mod 는 마지막 실패 줄을 `$VMQ_CACHE/vmq-main-failed.txt` 에 두고 줄이 새로울 때만 toast 를 보이므로, 같은 실패가 세션마다 보이지 않습니다.
 
@@ -246,6 +246,7 @@ mod 를 로드한 뒤 첫 읽기는 목록만 채웁니다. 그 뒤 새 판정�
 
 ```sh
 zsh tests/peek.zsh                                        # 읽기 판별: 읽기 18가지 통과, 거절 33가지
+zsh tests/main.zsh bin/vmq-main "$TMPDIR/vmq-m"           # vmq-main 열기 · resume(14가지)
 zsh tests/stress.zsh bin/vmq "$TMPDIR/vmq-s" "$TMPDIR/vmq-s.out"   # 소유자 10개 동시: 대상마다 최대 1
 zsh tests/pair.zsh bin/vmq "$TMPDIR/vmq-p"                 # 같은 Mac 의 server+client 짝(15가지)
 zsh tests/keepalive.zsh bin/vmq "$TMPDIR/vmq-k"            # 쥔 프로세스와 만료(11가지, 약 2분)

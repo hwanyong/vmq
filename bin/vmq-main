@@ -8,6 +8,9 @@
 # ($VMQ_DATA, lib/paths.zsh), it resumes the latest one under the same id (`claude --bg --resume <sessionId>`, with no extra
 # flags or prompt so Claude Code wakes it with its saved options instead of starting a copy); when none exists, it opens a new
 # background session there. It prints claude --bg's stdout (the session id) and waits until the session is listed as live.
+# claude --bg gets this process's PATH without plugin bin folders. When --resume starts a copy under a new id (the session is
+# still counted as running, as right after claude stop), the copy is stopped and removed and the resume is tried again, three
+# times at most. Why both, below.
 # Several sessions can start at once and each run this. The check and the open happen under one lock ($VMQ_DATA/.vmq-main.flock,
 # an fcntl lock taken with zsystem flock), held until the new session is listed, so only one session is opened. The kernel
 # releases it when this process ends.
@@ -65,30 +68,62 @@ saved=$(resumable) || exit 1
 # the command for the user.
 errf=$(mktemp "${TMPDIR:-/tmp}/vmq-main.XXXXXX") || exit 1
 trap 'rm -f -- "$errf"' EXIT INT TERM
-if [[ -n $saved ]]; then
-  # Passing no other flags or prompt makes Claude Code wake this background session under its own id with its saved options
-  # (-n vmq-main, --permission-mode bypassPermissions) instead of starting a copy, and skip the "On start" prompt (VMQ-MAIN.md).
-  out=$(claude --bg --resume "$saved" </dev/null 2>"$errf")
-else
-  out=$(claude --bg -n $name --permission-mode bypassPermissions \
-    "Follow the \"On start\" section of the vmq-main role in your system prompt. If your system prompt has no vmq-main role section, the vmq plugin is not loaded: do not take the role, and tell the user." </dev/null 2>"$errf")
-fi
-rc=$?
-err=$(<"$errf")
-rm -f -- "$errf"
-if (( rc != 0 )); then
-  [[ -z $err ]] && err=$out
-  if [[ $err == *(#i)not\ trusted* ]]; then
-    print -u2 -r -- "vmq-main: Claude Code does not trust $data yet. Run once in a terminal: cd \"$data\" && claude (accept the trust prompt, then quit), then /vmq-main"
+claude_bin=${commands[claude]:-}
+[[ -n $claude_bin ]] || { print -u2 -- "vmq-main: claude is not on PATH"; exit 1 }
+# The session claude --bg opens inherits the PATH of this process, and Claude Code adds the session's own plugin bin folders
+# after it. A plugin bin folder of the calling session comes first then: run from a session that had vmq 0.4.4, a vmq-main
+# resumed after 0.4.6 was installed ran 0.4.4 (2026-12-16). claude --bg gets this PATH without the folders under a plugins
+# cache (<config folder>/plugins/cache/<marketplace>/<plugin>/<version>/bin), so the session uses only its own.
+bg_path=${(j.:.)${path:#*/plugins/cache/*/*/*/bin(|/)}}
+# Opens or resumes the session: open_bg. Sets out (stdout), err (stderr) and rc
+open_bg() {
+  if [[ -n $saved ]]; then
+    # Passing no other flags or prompt makes Claude Code wake this background session under its own id with its saved options
+    # (-n vmq-main, --permission-mode bypassPermissions) instead of starting a copy, and skip the "On start" prompt (VMQ-MAIN.md).
+    out=$(PATH=$bg_path "$claude_bin" --bg --resume "$saved" </dev/null 2>"$errf")
   else
-    print -u2 -r -- "vmq-main: claude --bg failed: ${${err%%$'\n'*}:-no output}"
+    out=$(PATH=$bg_path "$claude_bin" --bg -n $name --permission-mode bypassPermissions \
+      "Follow the \"On start\" section of the vmq-main role in your system prompt. If your system prompt has no vmq-main role section, the vmq plugin is not loaded: do not take the role, and tell the user." </dev/null 2>"$errf")
   fi
-  exit 1
-fi
-if [[ -n $saved && $err == *started\ a\ *copy\ as\ * ]]; then
-  print -u2 -r -- "vmq-main: could not resume $saved in place: ${${err%%$'\n'*}:-}"
-  exit 1
-fi
+  rc=$?
+  err=$(<"$errf")
+}
+# Is the session live (listed with a pid): live <id>
+live() { claude agents --json 2>/dev/null | jq -e --arg id $1 'any(.[]; .id == $id and .pid != null)' >/dev/null }
+# Stops and removes a copy that claude --bg --resume started: drop_copy <id>
+drop_copy() {
+  local id=$1 i
+  claude stop $id >/dev/null 2>&1
+  for i in {1..40}; do live $id || break; sleep 0.5; done
+  claude rm $id >/dev/null 2>&1 || { print -u2 -r -- "vmq-main: could not remove the copy $id that claude --bg --resume started; remove it with claude stop $id and claude rm $id"; return 1 }
+}
+# claude --bg --resume starts a copy under a new id when Claude Code still counts the session as running. That happened right
+# after claude stop, while the agents list already showed it without a pid (2026-12-16: copy 35831c51 of 5de79360; the same
+# resume worked 3 s after the stopped process had exited). The copy has the session's name, so it is stopped and removed
+# and the resume is tried again, three times at most.
+for try in 1 2 3; do
+  open_bg
+  if (( rc != 0 )); then
+    [[ -z $err ]] && err=$out
+    if [[ $err == *(#i)not\ trusted* ]]; then
+      print -u2 -r -- "vmq-main: Claude Code does not trust $data yet. Run once in a terminal: cd \"$data\" && claude (accept the trust prompt, then quit), then /vmq-main"
+    else
+      print -u2 -r -- "vmq-main: claude --bg failed: ${${err%%$'\n'*}:-no output}"
+    fi
+    exit 1
+  fi
+  [[ -n $saved && $err == *started\ a\ *copy\ as\ * ]] || break
+  copy=${${err#*copy as }%%[^0-9a-f]*}
+  note=${err%%$'\n'*}
+  if [[ -z $copy || $copy == ${saved[1,${#copy}]} ]]; then
+    print -u2 -r -- "vmq-main: could not resume $saved in place, and the id of the copy could not be read: $note"
+    exit 1
+  fi
+  drop_copy $copy || exit 1
+  print -u2 -r -- "vmq-main: claude --bg --resume started a copy $copy (try $try of 3), which was stopped and removed: $note"
+  (( try < 3 )) || { print -u2 -r -- "vmq-main: could not resume $saved in place in 3 tries"; exit 1 }
+  sleep 2
+done
 print -r -- "$out"
 # Hold the lock until the new session is listed, so a run started meanwhile sees it
 for i in {1..60}; do

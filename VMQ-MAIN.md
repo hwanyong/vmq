@@ -8,13 +8,14 @@ The queue runs without this session. Sessions and the `vmq` command take, releas
 
 The vmq mod opens it when a session starts and none is live (option `autoStartMain`, on by default). By hand: `/vmq-main`, or `vmq-main` in a shell (the plugin's `bin/` is on the Bash tool's PATH).
 
-`bin/vmq-main` checks `claude agents --json` under a lock (`$VMQ_DATA/.vmq-main.flock`, an fcntl lock), so sessions that start together open one. When a live session named `vmq-main` exists it opens none. When none is live and `claude agents --json --all` lists an ended background session named `vmq-main` in `$VMQ_DATA` (for instance after Claude Code retires an idle background session), it resumes the latest one under the same id instead of opening another.
+`bin/vmq-main` checks `claude agents --json` under a lock (`$VMQ_DATA/.vmq-main.flock`, an fcntl lock), so sessions that start together open one. When a live session named `vmq-main` exists it opens none. When none is live and `claude agents --json --all` lists an ended background session named `vmq-main` in `$VMQ_DATA` (for instance after Claude Code retires an idle background session), it resumes the latest one under the same id instead of opening another. When that resume starts a copy under a new id (Claude Code still counts the session as running, as right after `claude stop`), it stops and removes the copy and tries the resume again, three times at most. To restart it, for instance to use a new vmq version, run `claude stop <id>` and then `vmq-main`.
 
 | Value | Set to | When it differs |
 |---|---|---|
 | Session name | `vmq-main` | Other sessions' SendMessage and the mod's verdict prompts reach this session by name. With another name neither reaches it |
 | Permission mode | `bypassPermissions` | A message from a session in another permission mode waits for the user's approval before this session reads it (SendMessage tool description). Sessions that drive targets usually run unattended |
 | Working folder | `$VMQ_DATA` (`vmq paths` prints it) | The queue log and `reservations.tsv` are there |
+| PATH | The PATH of the process that runs `bin/vmq-main`, without plugin `bin` folders (`*/plugins/cache/*/*/*/bin`) | The session inherits that PATH, and Claude Code adds the session's own plugin `bin` folders after it. An older vmq `bin` of the calling session then comes first: a `vmq-main` resumed from a session that had vmq 0.4.4 ran 0.4.4 after 0.4.6 was installed |
 | Number of sessions | One | With two of one name, other sessions cannot send by name, and the mod would prompt both. The mod gives the later one a warning in place of this role |
 
 ## Requests it takes

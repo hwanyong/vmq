@@ -130,7 +130,7 @@ CLI 와 라이브러리가 읽습니다. Claude Code 안에서 `bin/vmq` 를 실
 | `VM_QUEUE_LABEL` | 없음 | 차례의 설명. `-l` 과 같습니다 |
 | `VM_QUEUE_TICKET` | 없음 | `vmq_require` · `vmq release` 등을 차례 키 하나(`vmq ticket`)에 고정합니다 |
 | `VM_QUEUE_INTERNAL` | 없음 | `1` 이면 검사를 건너뜁니다. 다른 Mac 에서 자기를 다시 실행하는 도구가 씁니다 |
-| `VMQ_LOCK_WAIT` | 120 | 명령이 큐 잠금을 기다리다 포기하는(종료 코드 1) 초 |
+| `VMQ_LOCK_WAIT` | 120 | 명령이 큐 잠금을 기다리다 포기하는(종료 코드 1) 초. 기다리는 동안 zsh 5.9 이상에서는 0.05초마다, 그보다 낮은 zsh 에서는 1초마다 다시 시도합니다(`zsystem flock -i` 는 5.9 에 생겼습니다) |
 | `VMQ_SSH_RETRY_S` | 30 | 배너 교환에서 끝난 연결을 `vmq_ssh` 가 다시 시도하는 초 |
 | `VMQ_REQUIRED_REF` | `main` | `.vmq-required` 를 읽는 브랜치(「규칙」) |
 
@@ -255,7 +255,7 @@ zsh tests/peek.zsh                                        # 읽기 판별: 읽�
 zsh tests/targets.zsh bin/vmq "$TMPDIR/vmq-t"              # vmq paths 와 대상 목록 명령(18가지)
 zsh tests/main.zsh bin/vmq-main "$TMPDIR/vmq-m"           # vmq-main 열기 · 이어 열기 · --restart(15가지)
 zsh tests/lock.zsh bin/vmq "$TMPDIR/vmq-l"                 # 큐 잠금(4가지)
-zsh tests/stress.zsh bin/vmq "$TMPDIR/vmq-s" "$TMPDIR/vmq-s.out"   # 소유자 10개 동시: 대상마다 최대 1
+zsh tests/stress.zsh bin/vmq "$TMPDIR/vmq-s" "$TMPDIR/vmq-s.out"   # 소유자 10개 동시: 대상마다 최대 1, server 2개 동시
 zsh tests/pair.zsh bin/vmq "$TMPDIR/vmq-p"                 # 같은 Mac 의 server+client 짝(16가지)
 zsh tests/keepalive.zsh bin/vmq "$TMPDIR/vmq-k"            # 쥔 프로세스와 만료(11가지, 약 70초)
 zsh tests/run-signal.zsh bin/vmq "$TMPDIR/vmq-r"           # TERM · KILL 로 끝난 vmq run, 큐 잠금을 쥔 동안 포함(9가지)

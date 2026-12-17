@@ -130,7 +130,7 @@ The CLI and library read these. For the mod, which runs `bin/vmq` from inside Cl
 | `VM_QUEUE_LABEL` | none | Label of a turn, same as `-l` |
 | `VM_QUEUE_TICKET` | none | Pins `vmq_require`, `vmq release` and the others to one turn key (`vmq ticket`) |
 | `VM_QUEUE_INTERNAL` | none | `1` skips the check, for a tool that runs itself again on another Mac |
-| `VMQ_LOCK_WAIT` | 120 | Seconds a command waits for the queue lock before it gives up (exit code 1) |
+| `VMQ_LOCK_WAIT` | 120 | Seconds a command waits for the queue lock before it gives up (exit code 1). While waiting it tries again every 0.05 s on zsh 5.9 and later, every second on older zsh (`zsystem flock -i` came in 5.9) |
 | `VMQ_SSH_RETRY_S` | 30 | Seconds `vmq_ssh` keeps retrying connections that end in the banner exchange |
 | `VMQ_REQUIRED_REF` | `main` | Branch `.vmq-required` is read from ("Rules") |
 
@@ -255,7 +255,7 @@ zsh tests/peek.zsh                                        # read check: 18 reads
 zsh tests/targets.zsh bin/vmq "$TMPDIR/vmq-t"              # vmq paths and the target list commands (18 checks)
 zsh tests/main.zsh bin/vmq-main "$TMPDIR/vmq-m"           # vmq-main open, resume and --restart (15 checks)
 zsh tests/lock.zsh bin/vmq "$TMPDIR/vmq-l"                 # the queue lock (4 checks)
-zsh tests/stress.zsh bin/vmq "$TMPDIR/vmq-s" "$TMPDIR/vmq-s.out"   # 10 owners at once: at most 1 per target
+zsh tests/stress.zsh bin/vmq "$TMPDIR/vmq-s" "$TMPDIR/vmq-s.out"   # 10 owners at once: at most 1 per target, 2 servers at once
 zsh tests/pair.zsh bin/vmq "$TMPDIR/vmq-p"                 # server+client pairs on one Mac (16 checks)
 zsh tests/keepalive.zsh bin/vmq "$TMPDIR/vmq-k"            # expiry with a live holding process (11 checks, about 70 s)
 zsh tests/run-signal.zsh bin/vmq "$TMPDIR/vmq-r"           # vmq run ended by TERM, KILL, also while holding the queue lock (9 checks)

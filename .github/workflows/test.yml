@@ -46,6 +46,44 @@ jobs:
       - name: Hand-over to the installed version (tests/handoff.zsh)
         run: zsh tests/handoff.zsh bin/vmq "$RUNNER_TEMP/handoff"
 
+  # zsh before 5.9 (Ubuntu 22.04 ships 5.8.1): zsystem flock has no -i there, so vmq_lock keeps the one-second retry
+  # (lib/vmq.zsh, VMQ_LOCK_RETRY). This job runs the tests on that zsh.
+  zsh-5-8:
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install zsh, jq and procps from Ubuntu 22.04
+        run: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq zsh jq procps >/dev/null && zsh -c 'print zsh $ZSH_VERSION'
+      - name: Syntax
+        run: for f in bin/vmq bin/vmq-main bin/vmq-ssh-e lib/*.zsh tests/*.zsh; do zsh -n "$f" || exit 1; done
+      - name: Read check (tests/peek.zsh)
+        run: zsh tests/peek.zsh
+      - name: Target list (tests/targets.zsh)
+        run: zsh tests/targets.zsh bin/vmq "$RUNNER_TEMP/targets"
+      - name: vmq-main session (tests/main.zsh)
+        run: zsh tests/main.zsh bin/vmq-main "$RUNNER_TEMP/main"
+      - name: Queue lock (tests/lock.zsh)
+        run: zsh tests/lock.zsh bin/vmq "$RUNNER_TEMP/lock"
+      - name: Owners at once (tests/stress.zsh)
+        run: zsh tests/stress.zsh bin/vmq "$RUNNER_TEMP/stress" "$RUNNER_TEMP/stress.out"
+      - name: Server and client pairs (tests/pair.zsh)
+        run: zsh tests/pair.zsh bin/vmq "$RUNNER_TEMP/pair"
+      - name: Holding process and expiry (tests/keepalive.zsh)
+        run: zsh tests/keepalive.zsh bin/vmq "$RUNNER_TEMP/keepalive"
+      - name: vmq run and signals (tests/run-signal.zsh)
+        run: zsh tests/run-signal.zsh bin/vmq "$RUNNER_TEMP/run-signal"
+      - name: Same owner's commands (tests/same-owner.zsh)
+        run: zsh tests/same-owner.zsh bin/vmq "$RUNNER_TEMP/same-owner"
+      - name: Reads and read failures (tests/reads.zsh)
+        run: zsh tests/reads.zsh bin/vmq "$RUNNER_TEMP/reads"
+      - name: Hand-over to the installed version (tests/handoff.zsh)
+        run: zsh tests/handoff.zsh bin/vmq "$RUNNER_TEMP/handoff"
+
   # Native Windows: Git Bash on the runner. The runner's own jq (Chocolatey) and zstd (C:\tools\zstd) are taken off PATH, so
   # vmq-setup runs the paths a user's Windows takes: zstd.exe downloaded, zsh and its DLLs from MSYS2, jq.exe from its release.
   git-bash:

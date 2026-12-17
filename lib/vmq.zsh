@@ -303,6 +303,15 @@ vmq_log() { local t; strftime -s t '%Y-%m-%d %H:%M:%S' $EPOCHSECONDS; print -r -
 # the queue instead of changing it without a lock. WSL 1's kernel release names Microsoft (4.4.0-<build>-Microsoft); WSL 2's
 # ends in microsoft-standard-WSL2.
 VMQ_LOCK_WAIT=${VMQ_LOCK_WAIT:-120}
+# zsystem flock -t tries again once a second unless -i sets the interval, which zsh has from 5.9 (NEWS, "Changes from 5.8.1 to
+# 5.9"). Once a second made a command that met a held lock wait up to 1 s after the release, so tests/stress.zsh's 10 runs
+# registered one a second and never held two targets at once (vmq 0.5.0 on macOS: S1 10 times, S2 0). Measured on 2026-12-16
+# on macOS, 5 rounds each, a waiter started 0.5 s after the holder: from the release to the waiter's lock 0.51 s without -i,
+# 0.16 to 0.19 s with 0.2, 0.03 to 0.05 s with 0.05, 0.006 to 0.012 s with 0.01; the waiter's CPU over 4.5 s of waiting was
+# 0.00 s at 0.05 and 0.01 s at 0.01. 0.05 keeps the wait after a release under one vmq command's own time under the lock.
+# zsh before 5.9 has no -i and keeps the one-second retry.
+typeset -ga VMQ_LOCK_RETRY=()
+autoload -Uz is-at-least 2>/dev/null && is-at-least 5.9 2>/dev/null && VMQ_LOCK_RETRY=(-i 0.05)
 typeset -g VMQ_LOCK_FD=
 typeset -g VMQ_WSL1=0
 [[ -r /proc/sys/kernel/osrelease && $(</proc/sys/kernel/osrelease) == *Microsoft* ]] && VMQ_WSL1=1
@@ -313,7 +322,7 @@ vmq_lock() {
   (( ! VMQ_WSL1 )) || { print -u2 "vmq: WSL 1 is not supported: its file locks do not keep other processes out. Convert the distribution to WSL 2 (in Windows: wsl --set-version <distribution> 2)"; return 1 }
   [[ -d $VMQ_DIR ]] || mkdir -p "$VMQ_DIR" || return 1
   [[ -e $f ]] || : >> "$f" || return 1
-  zsystem flock -t $VMQ_LOCK_WAIT -f VMQ_LOCK_FD "$f" || { VMQ_LOCK_FD=; print -u2 "vmq: could not get the lock in $VMQ_LOCK_WAIT s ($f)"; return 1 }
+  zsystem flock -t $VMQ_LOCK_WAIT $VMQ_LOCK_RETRY -f VMQ_LOCK_FD "$f" || { VMQ_LOCK_FD=; print -u2 "vmq: could not get the lock in $VMQ_LOCK_WAIT s ($f)"; return 1 }
   vmq_format_check || { vmq_unlock; return 3 }
 }
 

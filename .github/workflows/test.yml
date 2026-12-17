@@ -47,10 +47,15 @@ jobs:
         run: zsh tests/handoff.zsh bin/vmq "$RUNNER_TEMP/handoff"
 
   # zsh before 5.9 (Ubuntu 22.04 ships 5.8.1): zsystem flock has no -i there, so vmq_lock keeps the one-second retry
-  # (lib/vmq.zsh, VMQ_LOCK_RETRY). This job runs the tests on that zsh.
+  # (lib/vmq.zsh, VMQ_LOCK_RETRY). This job runs the tests on that zsh. --init makes tini the container's process 1, so ended
+  # processes whose parent is gone are reaped as on a host: without it process 1 is `tail -f /dev/null`, the sleep that the
+  # tests/main.zsh mock ends stays a zombie, kill -0 still finds it, and vmq-main --restart waits 60 s and fails (CI run
+  # 49976568607).
   zsh-5-8:
     runs-on: ubuntu-latest
-    container: ubuntu:22.04
+    container:
+      image: ubuntu:22.04
+      options: --init
     timeout-minutes: 20
     defaults:
       run:

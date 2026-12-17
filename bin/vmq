@@ -266,7 +266,8 @@ register() {
 }
 
 # While register returns 4 (a turn held by an ended chain is still there) or 5 (the queue could not be read), calls register
-# again every 2 seconds: register_wait <owner> <deadline (epoch seconds, 0 for none)> <group>…
+# again when another vmq changes the queue, or after VMQ_RECHECK seconds (vmq_wait_change in lib/vmq.zsh): register_wait <owner>
+# <deadline (epoch seconds, 0 for none)> <group>…
 # acquire sets the deadline once at its start, and this function and hold share it, so acquire -w N waits at most about N seconds.
 # That turn goes when the cleanup releases it (vmq release) or, if it never does, when it expires VMQ_LEASE seconds after its
 # last activity. register does not write its time meanwhile. While a process written in its procs is alive and VMQ_HOLD_MAX has
@@ -282,7 +283,7 @@ register_wait() {
     (( rc == 4 || rc == 5 )) || return $rc
     (( rc == 5 || told )) || { print -u2 "vmq: a turn of this owner held by an ended chain is still there (its cleanup may be stopping and restoring targets). This command registers anew as soon as the cleanup releases it, or else after it expires ${VMQ_LEASE} s after its last activity (not before ${VMQ_HOLD_MAX} s after its last control command or refresh while a process written in it is alive)"; told=1 }
     (( deadline > 0 && EPOCHSECONDS >= deadline )) && return 75
-    sleep 2
+    vmq_wait_change $VMQ_RECHECK $deadline
   done
 }
 
@@ -317,7 +318,7 @@ hold() {
     (( lost )) && { print -u2 "vmq: the turn is gone (expired or force-released). Acquire again"; return 1 }
     (( got )) && return 0
     (( deadline > 0 && EPOCHSECONDS >= deadline )) && return 75
-    sleep 2
+    vmq_wait_change $VMQ_RECHECK $deadline
   done
 }
 

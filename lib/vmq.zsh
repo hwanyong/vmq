@@ -57,6 +57,7 @@
 zmodload zsh/datetime
 zmodload -F zsh/stat b:zstat
 zmodload zsh/system
+zmodload zsh/zselect
 
 VMQ_ROOT=${${(%):-%x}:A:h:h}
 source "$VMQ_ROOT/lib/paths.zsh"
@@ -329,6 +330,7 @@ vmq_lock() {
   (( ! VMQ_WSL1 )) || { print -u2 "vmq: WSL 1 is not supported: its file locks do not keep other processes out. Convert the distribution to WSL 2 (in Windows: wsl --set-version <distribution> 2)"; return 1 }
   [[ -d $VMQ_DIR ]] || mkdir -p "$VMQ_DIR" || return 1
   [[ -e $f ]] || : >> "$f" || return 1
+  VMQ_CHANGED=0
   zsystem flock -t $VMQ_LOCK_WAIT $VMQ_LOCK_RETRY -f VMQ_LOCK_FD "$f" || { VMQ_LOCK_FD=; print -u2 "vmq: could not get the lock in $VMQ_LOCK_WAIT s ($f)"; return 1 }
   vmq_format_check || { vmq_unlock; return 3 }
 }
@@ -360,8 +362,55 @@ vmq_format_check() {
 }
 vmq_unlock() {
   [[ -n $VMQ_LOCK_FD ]] || return 0
+  vmq_gen_mark
   zsystem flock -u $VMQ_LOCK_FD
   VMQ_LOCK_FD=
+}
+
+# Waking a waiting acquire or run. Before 0.5.2 a waiter slept 2 s between reads of the queue (set in the first commit,
+# e0997a5, with no measurement), so the next owner took a released target 0 to 2 s after the release: 0.25 to 1.60 s in the
+# 8 rounds of tests/wait.zsh on macOS. A shorter or longer sleep only moves that delay and changes how often each waiter takes
+# the lock and runs ps. Instead, a vmq that wrote or removed a turn file under the lock (vmq_put, vmq_remove) raises the
+# number in $VMQ_DIR/.gen when it releases the lock (vmq_gen_mark). A waiter keeps the number it saw under the lock
+# (VMQ_GEN), reads the file every 0.1 s in the shell (zselect and $(<), no process started) and reads the queue when the
+# number differs (vmq_wait_change): 0.01 to 0.11 s from the release in the same 8 rounds. A waiter used 0.01 to 0.02 s user
+# and 0.02 to 0.03 s system CPU over 4 s of waiting, as with the 2 s sleep. Refreshing a turn (touch) frees no target and
+# does not raise the number, so waiters do not wake each other.
+# VMQ_RECHECK: changes no vmq command writes (a holding process ended, a lease or holdMax passed, a read failed) are seen by
+# reading the queue again this many seconds after the last read, or earlier when another vmq reads the queue and removes an
+# expired turn. It keeps the 2 s of the old sleep, which now bounds only those changes. A vmq before 0.5.2 does not raise the
+# number, so its changes are also seen at that read.
+typeset -g VMQ_CHANGED=0 VMQ_GEN=0 VMQ_GEN_NOW=0
+VMQ_RECHECK=2
+# The number in $VMQ_DIR/.gen → VMQ_GEN_NOW, 0 when the file is missing or holds no number. vmq_unlock calls this, so it
+# leaves REPLY as it is: hold returns the targets in REPLY from inside { } always { vmq_unlock }.
+vmq_gen_read() {
+  local f="$VMQ_DIR/.gen"
+  VMQ_GEN_NOW=0
+  [[ -r $f ]] && VMQ_GEN_NOW=$(<$f) 2>/dev/null
+  [[ $VMQ_GEN_NOW == <-> ]] || VMQ_GEN_NOW=0
+}
+# Under the lock: raises the number when this section changed a turn file, and keeps the number in VMQ_GEN. VMQ_GEN is the
+# number in the file after this call, also when the write fails, so a waiter does not see a change that is not there.
+vmq_gen_mark() {
+  vmq_gen_read
+  VMQ_GEN=$VMQ_GEN_NOW
+  (( VMQ_CHANGED )) || return 0
+  VMQ_CHANGED=0
+  print $(( VMQ_GEN_NOW + 1 )) >| "$VMQ_DIR/.gen" 2>/dev/null && (( ++VMQ_GEN ))
+  return 0
+}
+# Waits until the number differs from VMQ_GEN, the seconds pass or the deadline comes: vmq_wait_change <seconds> [deadline
+# (epoch seconds, 0 for none)]. 0 when the number changed, 1 otherwise.
+vmq_wait_change() {
+  local end=$(( EPOCHREALTIME + $1 ))
+  (( ${2:-0} > 0 && $2 < end )) && end=$2
+  while (( EPOCHREALTIME < end )); do
+    zselect -t 10
+    vmq_gen_read
+    (( VMQ_GEN_NOW != VMQ_GEN )) && return 0
+  done
+  return 1
 }
 # Ends the process from a signal trap whose action changes the queue (see above): vmq_on_signal <action> <exit code>
 vmq_on_signal() { vmq_unlock; eval "$1"; exit $2 }
@@ -429,6 +478,7 @@ vmq_get() {
 
 # Writes the lines of a turn file and keeps them in memory: vmq_put <file> <line>… The modification time is now.
 vmq_put() {
+  VMQ_CHANGED=1
   print -rl -- "${@[2,-1]}" >| $1 || return 1
   Q_text[$1]=${(F)@[2,-1]} Q_mtime[$1]=$EPOCHSECONDS
 }
@@ -436,6 +486,7 @@ vmq_put() {
 vmq_remove() {
   local f
   (( $# )) || return 0
+  VMQ_CHANGED=1
   rm -f -- "$@"
   for f in "$@"; do [[ -e $f ]] || unset "Q_text[$f]" "Q_mtime[$f]"; done
 }

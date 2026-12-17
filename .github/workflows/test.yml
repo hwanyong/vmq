@@ -45,6 +45,8 @@ jobs:
         run: zsh tests/reads.zsh bin/vmq "$RUNNER_TEMP/reads"
       - name: Hand-over to the installed version (tests/handoff.zsh)
         run: zsh tests/handoff.zsh bin/vmq "$RUNNER_TEMP/handoff"
+      - name: Waking a waiting acquire (tests/wait.zsh)
+        run: zsh tests/wait.zsh bin/vmq "$RUNNER_TEMP/wait"
 
   # zsh before 5.9 (Ubuntu 22.04 ships 5.8.1): zsystem flock has no -i there, so vmq_lock keeps the one-second retry
   # (lib/vmq.zsh, VMQ_LOCK_RETRY). This job runs the tests on that zsh. --init makes tini the container's process 1, so ended
@@ -88,6 +90,8 @@ jobs:
         run: zsh tests/reads.zsh bin/vmq "$RUNNER_TEMP/reads"
       - name: Hand-over to the installed version (tests/handoff.zsh)
         run: zsh tests/handoff.zsh bin/vmq "$RUNNER_TEMP/handoff"
+      - name: Waking a waiting acquire (tests/wait.zsh)
+        run: zsh tests/wait.zsh bin/vmq "$RUNNER_TEMP/wait"
 
   # Native Windows: Git Bash on the runner. The runner's own jq (Chocolatey) and zstd (C:\tools\zstd) are taken off PATH, so
   # vmq-setup runs the paths a user's Windows takes: zstd.exe downloaded, zsh and its DLLs from MSYS2, jq.exe from its release.
@@ -138,6 +142,8 @@ jobs:
         run: zsh tests/reads.zsh bin/vmq "$(cygpath -u "$RUNNER_TEMP")/reads"
       - name: Hand-over to the installed version (tests/handoff.zsh)
         run: zsh tests/handoff.zsh bin/vmq "$(cygpath -u "$RUNNER_TEMP")/handoff"
+      - name: Waking a waiting acquire (tests/wait.zsh)
+        run: zsh tests/wait.zsh bin/vmq "$(cygpath -u "$RUNNER_TEMP")/wait"
 
   # Windows with WSL: Ubuntu in WSL, set up by vmq-setup as root (apt-get), the checkout under /mnt like a Windows folder.
   # GitHub-hosted Windows runners did not start a WSL 2 VM (the distribution install ran 30 min without finishing, run

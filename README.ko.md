@@ -308,7 +308,7 @@ zsh tests/handoff.zsh bin/vmq "$TMPDIR/vmq-h"              # 설치된 판으로
 zsh tests/wait.zsh bin/vmq "$TMPDIR/vmq-w"                 # 큐가 바뀌면 기다리는 acquire 가 깸(6가지, 약 20초)
 zsh tests/values.zsh bin/vmq "$TMPDIR/vmq-v"               # 다른 세션이 적는 라벨과 차례 파일의 줄, print -r(25가지)
 zsh tests/scripts.zsh bin/vmq "$TMPDIR/vmq-f"            # 스크립트용 함수와 두 README 의 표(36가지, Git Bash 는 3번을 건너뛰어 32가지)
-zsh tests/tool-version.zsh bin/vmq "$TMPDIR/vmq-tv"       # .vmq-required 와 git 명령의 실패(34가지)
+zsh tests/tool-version.zsh bin/vmq "$TMPDIR/vmq-tv"       # .vmq-required 와 git 명령의 실패(35가지)
 ```
 
 모든 항목이 맞으면 종료 코드 0 입니다. 큐를 바꾸면 바꾼 줄을 복사본에서 일부러 깨 시험이 실패하는 것을 본 뒤 믿습니다.

@@ -8,6 +8,7 @@
 #   4 a broken repository (not a made-up exit code) is refused, not taken as no repository
 #   5 vmq_require refuses a tool that could not be checked before it reads the queue
 #   6 the check does not end a script under set -e and set -u
+#   7 text after a NUL byte in the list is not read as git's exit code (zsh arithmetic runs a $(…) in it)
 set -u
 V=${1:?vmq path}; V=${V:A}; D=${2:?test folder}
 R=${V:h:h}
@@ -85,6 +86,11 @@ check "5. vmq_require with a turn and git failing: 1 (got $rc)" $unread
 VMQ_CALLER_DIR=$D/new/tools FAILS=0; vmq_require T1 2>$D/err && rc=0 || rc=$?
 check "5. the same with git answering and the commit there: 0 (got $rc)" '(( rc == 0 ))'
 $V release T1 >/dev/null 2>&1
+
+# 7
+g new checkout -b nul; printf '#\0path[$(touch %s/ran)1]\0x\n%s\ttools\tthe fix\n' $D $fix > $D/new/.vmq-required; g new commit -am nul; g new checkout main
+VMQ_REQUIRED_REF=nul; tool $D/old/tools; check "7. a list with a NUL byte: nothing in it runs and its lines are judged (got $rc)" "[[ ! -e \$D/ran ]] && $lacks"
+unset VMQ_REQUIRED_REF
 
 # 6
 zsh -c 'set -eu; source "$1/lib/vmq.zsh"; VMQ_CALLER_DIR=$2; vmq_tool_current; print end' zsh $R $D/same/tools >$D/out 2>$D/err; rc=$?

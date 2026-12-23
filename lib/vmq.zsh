@@ -292,9 +292,11 @@ vmq_tool_git() {
   local all rc try
   for try in 1 2; do
     # stdout goes to the outer $(…) through fd 3 and stderr to err, so a warning is never read as output
-    all=$( { err=$(git "$@" 2>&1 >&3 3>&-) && rc=0 || rc=$?; } 3>&1; print -rn -- $'\0'"$rc"$'\0'"$err")
-    REPLY=${${all%%$'\0'*}%$'\n'}; all=${all#*$'\0'}
-    rc=${all%%$'\0'*}; reply=("${all#*$'\0'}")
+    all=$( { err=$(git "$@" 2>&1 >&3 3>&-) && rc=0 || rc=$?; } 3>&1; print -rn -- $'\0'"$rc"$'\0'"${err//$'\0'/}")
+    # Taken from the end: stdout is file content and may hold a NUL, and (( )) would run a $(…) in an rc read from it
+    reply=("${all##*$'\0'}"); all=${all%$'\0'*}
+    rc=${all##*$'\0'}; REPLY=${${all%$'\0'*}%$'\n'}
+    [[ $rc == <-> ]] || rc=128
     (( rc > 1 && try == 1 )) || break
     zselect -t $VMQ_TOOL_GIT_WAIT || true
   done

@@ -308,7 +308,7 @@ zsh tests/handoff.zsh bin/vmq "$TMPDIR/vmq-h"              # hand-over to the in
 zsh tests/wait.zsh bin/vmq "$TMPDIR/vmq-w"                 # a waiting acquire wakes on a queue change (6 checks, about 20 s)
 zsh tests/values.zsh bin/vmq "$TMPDIR/vmq-v"               # labels and turn file lines other sessions write, print -r (25 checks)
 zsh tests/scripts.zsh bin/vmq "$TMPDIR/vmq-f"            # the functions for scripts and their tables in the READMEs (36 checks; Git Bash skips check 3, 32 checks)
-zsh tests/tool-version.zsh bin/vmq "$TMPDIR/vmq-tv"       # .vmq-required and git failures (34 checks)
+zsh tests/tool-version.zsh bin/vmq "$TMPDIR/vmq-tv"       # .vmq-required and git failures (35 checks)
 ```
 
 Each exits 0 when every check is right. When you change the queue, also break the changed line in a copy and see the test fail before trusting it.

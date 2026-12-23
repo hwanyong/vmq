@@ -9,7 +9,7 @@ The plugin has four parts:
 | Part | Path | What it does |
 |---|---|---|
 | CLI | `bin/vmq` | `acquire`, `release`, `run`, `status`, ... On the Bash tool's PATH while the plugin is enabled |
-| Shell library | `lib/vmq.zsh`, `lib/peek.zsh` | `vmq_require`, `vmq_keepalive`, `vmq_ssh`, `peek_allowed` for project scripts |
+| Shell library | `lib/vmq.zsh`, `lib/peek.zsh` | `vmq_require`, `vmq_keepalive`, `vmq_ssh`, `peek_allowed` and the others in "Functions for scripts" |
 | Mod | `hooks/register.tsx` | The queue in the status line, a pane (`/vmq`) and toasts; starts and prompts the `vmq-main` session |
 | Skill | `skills/queue/SKILL.md` | Tells every session the rules: take a turn before driving a shared target |
 
@@ -171,6 +171,47 @@ vmq_require TestServer || exit 1
 4. A script that runs itself again on another Mac sets `VM_QUEUE_INTERNAL=1` there: the check already happened on this Mac, and the queue is on this Mac only.
 5. `vmq_ssh <address> …` runs ssh with `VMQ_SSH_BASE` (BatchMode, ConnectTimeout 5, ServerAlive 15 × 4), the addresses in `hosts.tsv`, and retries on a banner exchange timeout.
 
+### Functions for scripts
+
+A project script may use the functions and variables in the two tables below. How each one returns its result and its exit codes stay as written here; when one has to change, the change is written in this section. Every other function and variable in `lib/vmq.zsh` and `lib/peek.zsh` is internal and can change or go away in any version without notice.
+
+"stdout" means the function prints the result, so read it with `$(…)`. `REPLY` (one value) and `reply` (an array) mean the function sets that variable in the calling shell and prints nothing. Read them right after the call, because the next vmq function may overwrite them, also one that returns nothing. When a script needs a `REPLY` result inside `$(…)`, print it there: `id=$(vmq_proc_id $pid && print -r -- $REPLY)`. The exit code is then still the function's. On any exit code but 0 the reason is on stderr unless the table says otherwise.
+
+| Function | What it does | Result | Exit codes |
+|---|---|---|---|
+| `vmq_require <target>…` | Checks that this owner holds the turn of every target, and writes the time and this shell (`$$`) into the turn | none | 0 held, 1 refused or the queue could not be read |
+| `vmq_keepalive` | Writes the time into the turn this shell holds | none | 0 written, 1 this shell holds no turn, 75 a passing failure (queue lock not obtained, or the queue or process list not read): the turn is unchanged, call again |
+| `vmq_keepalive_or_exit` | `vmq_keepalive`, and ends the script when the turn is lost. Call it from the top-level shell, not inside `$(…)` | none | 0 for 0 and 75 of `vmq_keepalive`; for 1 the script exits with 1 |
+| `vmq_chain_mark <PID> <target>…` | Writes that process into the turn as its chain ("Ended chains" in "Rules") | none | 0 written, 1 no such process, no turn (nothing on stderr when this owner only holds no turn), or the queue or process list could not be read |
+| `vmq_chain_of <target>…` | The chain written in the turn this owner holds, as `<PID>@<start time>` | stdout, an empty line when no chain is written | 0 this owner holds the turn, 1 it does not or the queue could not be read. When it only holds no turn, nothing is on stderr |
+| `vmq_proc_id <PID>` | The value that names the process now running under that PID, `<PID>@<start time>`, the same form `vmq_chain_of` prints | `REPLY`, empty on 1 and 2 | 0 there is one, 1 there is none (nothing on stderr), 2 the process list could not be read |
+| `vmq_procs_alive <value>…` | Which of these `<PID>@<start time>` values name a process that is alive now. One argument may hold several, separated by spaces | `REPLY`, the live ones separated by spaces, empty on 1 and 2 | 0 at least one is alive, 1 none is (nothing on stderr), 2 the process list could not be read |
+| `vmq_owner` | This owner's name | stdout | 0, 1 no owner name or a name that is not accepted |
+| `vmq_log <text>` | Adds one line to the queue log, with the time before it. The text does not start with an event name of the "Log" rule, because `vmq ended` reads those | none | 0 written, 1 the text holds a control character (a line break, a tab) or the log could not be written |
+| `vmq_with_role <role>` | The targets with that role, one per line, by name | stdout, nothing when there is none | 0 always |
+| `vmq_has <list> <word>` | Whether the word is in a list separated by spaces, such as `${VMQ_ROLES[$target]}` | none | 0 yes, 1 no (nothing on stderr) |
+| `vmq_ssh <address> [<ssh option>…] [<command>…]` | Runs ssh to a Mac with the options of `vmq_ssh_opts`, and tries again when the connection ended in the banner exchange | the command's stdout | ssh's own: the remote command's, 255 for a connection failure |
+| `vmq_ssh_opts <address>` | The ssh options for a Mac, for a command other than `vmq_ssh`: `vmq_ssh_opts $mac; scp "${reply[@]}" …` | `reply`, set on 1 too | 0, 1 no address in `hosts.tsv` answered (nothing on stderr; ssh with these options reports the failure) |
+| `vmq_ssh_retry <log name> <function> [<argument>…]` | The retry of `vmq_ssh` for another command. It calls `<function> <argument>…` before every attempt, and that function sets `reply` to the whole command, which sends ssh's diagnostics to the file `$VMQ_SSH_ERR`: `-E "$VMQ_SSH_ERR"` for ssh, `-S "$VMQ_ROOT/bin/vmq-ssh-e"` for scp | the command's stdout | the command's, 255 also when the diagnostics file could not be made |
+| `peek_allowed '<command line>'` (`lib/peek.zsh`) | Whether that read may run without a turn | none | 0 yes, 1 no |
+
+With `VM_QUEUE_INTERNAL=1`, `vmq_require`, `vmq_keepalive`, `vmq_keepalive_or_exit` and `vmq_chain_mark` return 0 without reading the queue.
+
+`vmq_proc_id` and `vmq_procs_alive` read the process list on every call, so ask again to learn whether a process has ended. Exit code 2 says nothing about the process: a script that ends processes or forgets them on 1 must not do so on 2. A read failure with the same reason is written to stderr once per shell.
+
+| Variable | Value |
+|---|---|
+| `VMQ_HOST` | Associative array: target name to its Mac (the second column of `resources.tsv`), which is the address `vmq_ssh` takes |
+| `VMQ_ROLES` | Associative array: target name to its roles, separated by spaces. Read it with `vmq_has` |
+| `VMQ_SSH_BASE` | Array: the ssh options every connection shares, for ssh to a guest VM |
+| `VMQ_SSH_ERR` | Set only while `vmq_ssh_retry` runs: the file ssh's diagnostics go to |
+| `VMQ_KEEPALIVE` | Seconds between two `vmq_keepalive` calls, a sixth of `VM_QUEUE_HOLD_MAX` (600 by default) |
+| `VMQ_ROOT` | The folder of the vmq that was read |
+
+A script reads these variables and does not set them. The variables it may set are those in "Environment variables".
+
+`vmq_proc_id` and `vmq_procs_alive` changed twice. Before 0.5.0 they printed the result. Since 0.5.0 they set `REPLY`, so `$(vmq_proc_id $pid)` is empty; that release did not say so here. In 0.5.0 to 0.5.4 they also answered from the process list read with the queue, so a second call in the same shell still reported a process that had ended as alive.
+
 ## Rules
 
 | Item | Rule |
@@ -266,6 +307,7 @@ zsh tests/reads.zsh bin/vmq "$TMPDIR/vmq-d"                # processes started p
 zsh tests/handoff.zsh bin/vmq "$TMPDIR/vmq-h"              # hand-over to the installed version (11 checks, 12 on Git Bash)
 zsh tests/wait.zsh bin/vmq "$TMPDIR/vmq-w"                 # a waiting acquire wakes on a queue change (6 checks, about 20 s)
 zsh tests/values.zsh bin/vmq "$TMPDIR/vmq-v"               # labels and turn file lines other sessions write, print -r (25 checks)
+zsh tests/scripts.zsh bin/vmq "$TMPDIR/vmq-f"            # the functions for scripts and their tables in the READMEs (36 checks; Git Bash skips check 3, 32 checks)
 ```
 
 Each exits 0 when every check is right. When you change the queue, also break the changed line in a copy and see the test fail before trusting it.

@@ -203,7 +203,7 @@ register() {
     rc=3 k=$REPLY
     # vmq_sync read this shell's start with the queue. Empty only when ps did not list this shell: then no maker is written and
     # no other command is refused for this one
-    vmq_proc_id $$ && self_id=$REPLY || self_id=
+    vmq_turn_proc_id $$ && self_id=$REPLY || self_id=
     vmq_chain_ended "$k"
     case $? in 0) return 4 ;; 2) return 5 ;; esac
     # The maker of this owner's turn: none, started (it started this command), running (another command) or ended
@@ -213,7 +213,7 @@ register() {
       elif [[ $m == ${VM_QUEUE_RUN:-} ]]; then w=started
       elif [[ $m == $self_id ]]; then w=ended
       else
-        vmq_procs_alive "$m"
+        vmq_turn_procs_alive "$m"
         case $? in 0) w=running ;; 1) w=ended ;; *) return 5 ;; esac
       fi
     fi

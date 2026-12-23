@@ -1,5 +1,8 @@
 # vmq: the control queue for targets several sessions share (README.md). A project's tools source this file:
 #   source "<vmq>/lib/vmq.zsh"
+# The functions and variables a script may use are the tables in README.md, "Functions for scripts", with how each returns its
+# result and its exit codes. tests/scripts.zsh compares those tables with this file. A change to one of them is a change for other
+# projects: update the tables and say so there. Everything else here is internal and changes without notice.
 # When several sessions drive the same VM or device, one session's clicks, key presses or snapshot restores break another
 # session's test. Only the owner that holds a turn drives the target. The project's tool calls vmq_require before each control
 # command, so a session without a turn is refused before anything happens.
@@ -80,7 +83,7 @@ VMQ_HOLD_MAX=${VM_QUEUE_HOLD_MAX:-3600}
 # What reading the queue found (vmq_scan). Keys are turn file names (<sequence>-<owner>).
 typeset -gA Q_vms Q_file Q_need Q_held Q_alloc Q_busy
 # The queue in memory (vmq_load): Q_text[file] = the turn file's content, Q_mtime[file] = its modification time (last activity),
-# Q_start[PID] = that process's start (the part after @ in vmq_proc_id), or empty when there is no such process.
+# Q_start[PID] = that process's start (the part after @ in vmq_turn_proc_id), or empty when there is no such process.
 typeset -gA Q_text Q_mtime Q_start
 # Read failures already written to stderr by this process (vmq_unreadable), so a waiting loop writes each one once
 typeset -gA VMQ_TOLD
@@ -301,7 +304,15 @@ vmq_tool_current() {
   return 1
 }
 
-vmq_log() { local t; strftime -s t '%Y-%m-%d %H:%M:%S' $EPOCHSECONDS; print -r -- "$t $*" >> "$VMQ_DIR/${VMQ_QFILE[log]}" }
+# Appends one line to the queue log with the time before it: vmq_log <text>. 1 when the text holds a control character (a line break
+# would add a record that vmq ended reads as an event) or the log could not be written; the reason is on stderr. A script's text
+# does not start with an event name of the Log rule in README.md ("Rules"), which vmq ended reads.
+vmq_log() {
+  local t
+  vmq_one_line "$*" || { print -u2 -r -- "vmq: a log line takes no control character, so it was not written: ${(q+)*}"; return 1 }
+  strftime -s t '%Y-%m-%d %H:%M:%S' $EPOCHSECONDS
+  print -r -- "$t $*" >> "$VMQ_DIR/${VMQ_QFILE[log]}"
+}
 
 # The lock held while the queue is changed: an fcntl lock (zsystem flock) on $VMQ_DIR/.lock. The kernel ties it to the process
 # that holds it, so only that process releases it (vmq_unlock), and the kernel releases it when that process ends, also by exit
@@ -457,7 +468,7 @@ vmq_unreadable() { vmq_tell "vmq: could not read ${1}${2:+ ($2)}, so the queue w
 
 # Reads the turn files into memory (under the lock): vmq_load. Every turn file of every target in the list, once each with
 # $(<…) and zstat in this process, into Q_text and Q_mtime. Q_start is emptied, so the processes are read again
-# (vmq_load_procs, or vmq_proc_id one at a time). 1 when a file could not be read: the reason is on stderr and the caller writes
+# (vmq_load_procs, or vmq_turn_proc_id one at a time). 1 when a file could not be read: the reason is on stderr and the caller writes
 # nothing to the queue.
 # Why: before 0.5.0 each line was read with sed and head (two processes a line, 32 processes for one vmq mine with three turns)
 # and a failed read was an empty value. An empty procs line judged a live turn expired and removed it, an empty need line
@@ -624,27 +635,51 @@ vmq_ps() {
   for p in $pids; do Q_start[$p]=${got[$p]:-}; done
 }
 
-# A value naming one process, `<PID>@<start>`: vmq_proc_id <PID> → REPLY. 1 when there is no such process, 2 when the process
-# list could not be read (the reason is on stderr). The start is kept so a PID reused by another process after the first ended
-# is not taken as alive. A PID vmq_load did not read is read with vmq_ps.
-vmq_proc_id() {
+# A process judgement has two forms. vmq_turn_proc_id and vmq_turn_procs_alive answer from Q_start, which vmq_load_procs filled
+# with one ps for the whole queue: every judgement under one lock sees the same processes. Q_start is emptied by vmq_load only, so
+# outside that lock it can name a process that has ended. vmq_proc_id and vmq_procs_alive are for a caller outside the lock (a
+# project's script, vmq_chain_mark): they read the processes again on every call, into a Q_start of their own (local, which the
+# functions they call see), and leave the queue's Q_start as it was.
+# Why two: in vmq 0.5.0 to 0.5.4 scripts called the first form, and a watcher that asked again after its process ended got "alive".
+
+# A value naming one process, `<PID>@<start>`, from the processes read with the queue: vmq_turn_proc_id <PID> → REPLY. 1 when
+# there is no such process, 2 when the process list could not be read (the reason is on stderr). The start is kept so a PID reused
+# by another process after the first ended is not taken as alive. A PID Q_start does not have is read with vmq_ps.
+vmq_turn_proc_id() {
   REPLY=
-  [[ $1 == <-> ]] || return 1
+  [[ ${1:-} == <-> ]] || return 1
   (( ${+Q_start[$1]} )) || vmq_ps $1 || return 2
   [[ -n ${Q_start[$1]:-} ]] || return 1
   REPLY="$1@${Q_start[$1]}"
 }
-# The live processes among procs: vmq_procs_alive <procs> → REPLY (the live ones, space-separated). 1 when none, 2 when the
-# process list could not be read.
-vmq_procs_alive() {
-  local p out=()
+# The live processes among procs, from the processes read with the queue: vmq_turn_procs_alive <procs> → REPLY (the live ones,
+# space-separated). 1 when none, 2 when the process list could not be read (REPLY is empty for both).
+vmq_turn_procs_alive() {
+  local p rc
+  local -a out
   for p in ${=1}; do
-    vmq_proc_id ${p%%@*}
-    (( $? == 2 )) && return 2
+    vmq_turn_proc_id ${p%%@*} && rc=0 || rc=$?
+    (( rc == 2 )) && return 2
     [[ $REPLY == $p ]] && out+=($p)
   done
-  REPLY=${out}
+  REPLY="${out[*]}"
   (( ${#out} ))
+}
+# For scripts (README.md, "Functions for scripts"). The value naming one process, `<PID>@<start>` as vmq_chain_of prints it, read
+# now: vmq_proc_id <PID> → REPLY. 1 when there is no such process, 2 when the process list could not be read (REPLY is empty for both).
+vmq_proc_id() {
+  local -A Q_start
+  vmq_turn_proc_id "${1:-}"
+}
+# For scripts. The values whose process is alive now: vmq_procs_alive <value>… → REPLY (space-separated, in the order given). One
+# argument may hold several values separated by spaces. 1 when none is alive, 2 when the process list could not be read (REPLY is
+# empty for both). One ps for all of them.
+vmq_procs_alive() {
+  local -A Q_start
+  local procs="${(j: :)@}"
+  REPLY=
+  vmq_ps ${${=procs}%%@*} || return 2
+  vmq_turn_procs_alive "$procs"
 }
 
 # The targets in a candidate: vmq_members <candidate> → reply. Names joined with `+`.
@@ -758,7 +793,7 @@ vmq_expiry() {
   (( rc == 2 )) && return 2
   (( rc == 0 )) && active=$REPLY
   vmq_get $f procs
-  vmq_procs_alive "$REPLY"; rc=$?
+  vmq_turn_procs_alive "$REPLY"; rc=$?
   (( rc == 2 )) && return 2
   (( rc == 0 )) && alive=$REPLY
   if [[ -n $alive && $active == <-> ]] && (( EPOCHSECONDS - active <= VMQ_HOLD_MAX )); then
@@ -923,7 +958,7 @@ vmq_touch() {
 }
 
 # Is this a turn held by an ended chain (after vmq_scan): vmq_chain_ended <key>. 0 when the key exists, the turn is held, it
-# has a chain line (vmq_chain_mark) and that chain process is not alive (vmq_procs_alive); 1 otherwise; 2 when the process list
+# has a chain line (vmq_chain_mark) and that chain process is not alive (vmq_turn_procs_alive); 1 otherwise; 2 when the process list
 # could not be read. The chain's cleanup may still be stopping and restoring targets with that turn, so it is not handed even
 # to the same owner's acquire or run (register in bin/vmq returns 4), and the same owner's reads do not write its time
 # (vmq_sync).
@@ -931,7 +966,7 @@ vmq_chain_ended() {
   local k=${1:-} rc
   [[ -n $k && -n ${Q_held[$k]:-} ]] || return 1
   vmq_get ${Q_file[$k]} chain || return 1
-  vmq_procs_alive $REPLY; rc=$?
+  vmq_turn_procs_alive $REPLY; rc=$?
   (( rc == 2 )) && return 2
   (( rc == 1 ))
 }
@@ -1004,12 +1039,12 @@ vmq_holder_line() {
 # vmq_attach <key> <PID>. Ended processes are dropped from procs. 2 when the process list could not be read (nothing written).
 vmq_attach() {
   local k=$1 me vm procs= rc
-  vmq_proc_id $2; rc=$?
+  vmq_turn_proc_id $2; rc=$?
   (( rc == 2 )) && return 2
   (( rc == 0 )) || return 0
   me=$REPLY
   vmq_get ${Q_file[$k]} procs
-  vmq_procs_alive "$REPLY"; rc=$?
+  vmq_turn_procs_alive "$REPLY"; rc=$?
   (( rc == 2 )) && return 2
   (( rc == 0 )) && procs=$REPLY
   vmq_has "$procs" $me || procs="${procs:+$procs }$me"
@@ -1089,13 +1124,13 @@ vmq_keepalive() {
       elif [[ -z ${Q_held[$k]:-} ]]; then
         why="turn ${k%%-*} of owner $owner is still waiting and holds no target"
       # vmq_load read this shell's start with the turn files' processes, so this reads no process list again
-      elif ! vmq_proc_id $$; then
+      elif ! vmq_turn_proc_id $$; then
         print -u2 -r -- "vmq: could not read the start time of this shell (pid $$)"
         why=unreadable
       else
         me=$REPLY
         vmq_get ${Q_file[$k]} procs
-        vmq_procs_alive "$REPLY"; rc=$?
+        vmq_turn_procs_alive "$REPLY"; rc=$?
         if (( rc == 2 )); then
           why=unreadable
         elif (( rc == 1 )) || ! vmq_has "$REPLY" $me; then

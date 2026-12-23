@@ -9,7 +9,7 @@ plugin 은 네 부분으로 되어 있습니다.
 | 부분 | 경로 | 하는 일 |
 |---|---|---|
 | CLI | `bin/vmq` | `acquire` · `release` · `run` · `status` 등. plugin 이 켜져 있는 동안 Bash 도구의 PATH 에 있습니다 |
-| 셸 라이브러리 | `lib/vmq.zsh` · `lib/peek.zsh` | 프로젝트 스크립트가 쓰는 `vmq_require` · `vmq_keepalive` · `vmq_ssh` · `peek_allowed` |
+| 셸 라이브러리 | `lib/vmq.zsh` · `lib/peek.zsh` | 프로젝트 스크립트가 쓰는 `vmq_require` · `vmq_keepalive` · `vmq_ssh` · `peek_allowed` 등(「스크립트용 함수」) |
 | mod | `hooks/register.tsx` | 큐를 status line · pane(`/vmq`) · toast 에 보이고, 세션 `vmq-main` 을 열고 판정을 넘깁니다 |
 | 스킬 | `skills/queue/SKILL.md` | 모든 세션에 규칙을 알립니다: 함께 쓰는 대상을 다루기 전에 차례를 받는다 |
 
@@ -171,6 +171,47 @@ vmq_require TestServer || exit 1
 4. 다른 Mac 에서 자기를 다시 실행하는 스크립트는 그 실행에 `VM_QUEUE_INTERNAL=1` 을 줍니다. 검사는 이 Mac 에서 이미 했고, 큐는 이 Mac 에만 있습니다.
 5. `vmq_ssh <주소> …` 는 `VMQ_SSH_BASE`(BatchMode · ConnectTimeout 5 · ServerAlive 15 × 4)와 `hosts.tsv` 의 주소로 ssh 를 실행하고, 배너 교환 시간 초과는 새 연결로 다시 시도합니다.
 
+### 스크립트용 함수
+
+프로젝트 스크립트는 아래 두 표의 함수와 변수를 쓸 수 있습니다. 결과를 돌려주는 방법과 종료 코드는 여기 적은 대로 유지하고, 바꿔야 할 때는 이 절에 적습니다. `lib/vmq.zsh` 와 `lib/peek.zsh` 의 나머지 함수와 변수는 내부용이고, 어느 판에서든 예고 없이 바뀌거나 없어질 수 있습니다.
+
+「stdout」 은 함수가 결과를 출력한다는 뜻이므로 `$(…)` 로 읽습니다. `REPLY`(값 하나)와 `reply`(배열)는 함수가 부른 셸의 그 변수에 결과를 넣고 아무것도 출력하지 않는다는 뜻입니다. 다음에 부르는 vmq 함수가, 결과가 없는 함수라도, 이 변수를 덮어쓸 수 있으므로 부른 직후에 읽습니다. `REPLY` 결과를 `$(…)` 안에서 받아야 하면 그 안에서 출력합니다: `id=$(vmq_proc_id $pid && print -r -- $REPLY)`. 이때도 종료 코드는 그 함수의 것입니다. 종료 코드가 0 이 아니면, 표에 따로 적지 않은 한 이유가 stderr 에 있습니다.
+
+| 함수 | 하는 일 | 결과 | 종료 코드 |
+|---|---|---|---|
+| `vmq_require <대상>…` | 이 소유자가 그 대상 전부의 차례를 잡았는지 확인하고, 시각과 이 셸(`$$`)을 차례에 적습니다 | 없음 | 0 잡았음, 1 거절 또는 큐를 읽지 못함 |
+| `vmq_keepalive` | 이 셸이 쥔 차례에 시각을 적습니다 | 없음 | 0 적었음, 1 이 셸이 쥔 차례가 없음, 75 일시 실패(큐 잠금을 얻지 못했거나 큐 · 프로세스 목록을 읽지 못함). 75 이면 차례는 그대로이므로 다시 부릅니다 |
+| `vmq_keepalive_or_exit` | `vmq_keepalive` 를 부르고, 차례를 잃었으면 스크립트를 끝냅니다. `$(…)` 안이 아니라 맨 바깥 셸에서 부릅니다 | 없음 | `vmq_keepalive` 가 0 · 75 이면 0. 1 이면 스크립트가 종료 코드 1 로 끝남 |
+| `vmq_chain_mark <PID> <대상>…` | 그 프로세스를 차례의 사슬로 적습니다(「규칙」 의 「끝난 사슬」) | 없음 | 0 적었음, 1 그 프로세스가 없음, 차례가 없음(차례가 없기만 하면 stderr 에 아무것도 없습니다), 또는 큐 · 프로세스 목록을 읽지 못함 |
+| `vmq_chain_of <대상>…` | 이 소유자가 잡은 차례에 적힌 사슬. 형식은 `<PID>@<시작 시각>` | stdout. 적힌 사슬이 없으면 빈 줄 | 0 이 소유자가 차례를 잡았음, 1 잡지 않았거나 큐를 읽지 못함. 차례가 없기만 하면 stderr 에 아무것도 없습니다 |
+| `vmq_proc_id <PID>` | 지금 그 PID 로 도는 프로세스를 가리키는 값 `<PID>@<시작 시각>`. `vmq_chain_of` 가 출력하는 것과 형식이 같습니다 | `REPLY`. 1 · 2 이면 빈 값 | 0 있음, 1 없음(stderr 에 아무것도 없음), 2 프로세스 목록을 읽지 못함 |
+| `vmq_procs_alive <값>…` | `<PID>@<시작 시각>` 값 가운데 지금 살아 있는 프로세스의 것. 인자 하나에 여러 값을 공백으로 이어 적어도 됩니다 | `REPLY`. 살아 있는 것을 공백으로 이은 값, 1 · 2 이면 빈 값 | 0 하나 이상 살아 있음, 1 모두 없음(stderr 에 아무것도 없음), 2 프로세스 목록을 읽지 못함 |
+| `vmq_owner` | 이 소유자의 이름 | stdout | 0, 1 소유자 이름이 없거나 받지 않는 이름 |
+| `vmq_log <글>` | 큐 로그에 시각을 앞에 붙여 한 줄을 더합니다. `vmq ended` 가 「기록」 규칙의 사건 이름을 읽으므로, 글을 그 이름으로 시작하지 않습니다 | 없음 | 0 적었음, 1 글에 제어 문자(줄바꿈 · 탭)가 있거나 로그에 쓰지 못함 |
+| `vmq_with_role <역할>` | 그 역할의 대상을 이름 순으로 한 줄에 하나씩 | stdout. 없으면 출력 없음 | 항상 0 |
+| `vmq_has <목록> <낱말>` | `${VMQ_ROLES[$target]}` 처럼 공백으로 이은 목록에 그 낱말이 있는지 | 없음 | 0 있음, 1 없음(stderr 에 아무것도 없음) |
+| `vmq_ssh <주소> [<ssh 선택 사항>…] [<명령>…]` | `vmq_ssh_opts` 의 선택 사항으로 Mac 에 ssh 를 실행하고, 배너 교환에서 끝난 연결은 다시 시도합니다 | 그 명령의 stdout | ssh 의 것: 원격 명령의 종료 코드, 연결 실패는 255 |
+| `vmq_ssh_opts <주소>` | `vmq_ssh` 가 아닌 명령에 줄 Mac 의 ssh 선택 사항: `vmq_ssh_opts $mac; scp "${reply[@]}" …` | `reply`. 1 이어도 채웁니다 | 0, 1 `hosts.tsv` 의 주소가 모두 답하지 않음(stderr 에 아무것도 없음. 이 선택 사항으로 실행한 ssh 가 실패를 알립니다) |
+| `vmq_ssh_retry <로그 이름> <함수> [<인자>…]` | `vmq_ssh` 의 다시 시도를 다른 명령에 씁니다. 시도마다 `<함수> <인자>…` 를 부르고, 그 함수는 실행할 명령 전체를 `reply` 에 넣습니다. 그 명령은 ssh 의 진단을 `$VMQ_SSH_ERR` 파일로 보냅니다: ssh 는 `-E "$VMQ_SSH_ERR"`, scp 는 `-S "$VMQ_ROOT/bin/vmq-ssh-e"` | 그 명령의 stdout | 그 명령의 종료 코드. 진단 파일을 만들지 못해도 255 |
+| `peek_allowed '<명령 한 줄>'`(`lib/peek.zsh`) | 그 읽기를 차례 없이 실행해도 되는지 | 없음 | 0 됨, 1 안 됨 |
+
+`VM_QUEUE_INTERNAL=1` 이면 `vmq_require` · `vmq_keepalive` · `vmq_keepalive_or_exit` · `vmq_chain_mark` 는 큐를 읽지 않고 0 을 돌려줍니다.
+
+`vmq_proc_id` 와 `vmq_procs_alive` 는 부를 때마다 프로세스 목록을 읽으므로, 프로세스가 끝났는지 알려면 다시 부릅니다. 종료 코드 2 는 프로세스가 있는지 없는지를 말하지 않습니다. 1 일 때 프로세스를 끝내거나 목록에서 지우는 스크립트는 2 일 때 그렇게 하면 안 됩니다. 이유가 같은 읽기 실패는 셸마다 stderr 에 한 번만 적습니다.
+
+| 변수 | 값 |
+|---|---|
+| `VMQ_HOST` | 연관 배열: 대상 이름마다 그 Mac(`resources.tsv` 의 둘째 칸). `vmq_ssh` 가 받는 주소입니다 |
+| `VMQ_ROLES` | 연관 배열: 대상 이름마다 역할을 공백으로 이은 값. `vmq_has` 로 읽습니다 |
+| `VMQ_SSH_BASE` | 배열: 모든 연결이 함께 쓰는 ssh 선택 사항. 게스트 VM 으로 가는 ssh 에 씁니다 |
+| `VMQ_SSH_ERR` | `vmq_ssh_retry` 가 도는 동안에만 있습니다: ssh 의 진단을 받는 파일 |
+| `VMQ_KEEPALIVE` | `vmq_keepalive` 를 부르는 간격(초). `VM_QUEUE_HOLD_MAX` 의 6분의 1(기본 600) |
+| `VMQ_ROOT` | 읽은 vmq 의 폴더 |
+
+스크립트는 이 변수를 읽기만 하고 바꾸지 않습니다. 스크립트가 정할 수 있는 변수는 「환경 변수」 에 있습니다.
+
+`vmq_proc_id` 와 `vmq_procs_alive` 는 두 번 바뀌었습니다. 0.5.0 전에는 결과를 출력했습니다. 0.5.0 부터는 `REPLY` 에 넣으므로 `$(vmq_proc_id $pid)` 는 빈 값이고, 그 판을 낼 때 이 변경을 여기 적지 않았습니다. 0.5.0 에서 0.5.4 까지는 큐와 함께 읽어 둔 프로세스 목록으로 답하기도 해서, 같은 셸에서 다시 부르면 이미 끝난 프로세스를 살아 있다고 했습니다.
+
 ## 규칙
 
 | 항목 | 규칙 |
@@ -266,6 +307,7 @@ zsh tests/reads.zsh bin/vmq "$TMPDIR/vmq-d"                # 명령마다 시작
 zsh tests/handoff.zsh bin/vmq "$TMPDIR/vmq-h"              # 설치된 판으로 넘기기(11가지, Git Bash 에서 12가지)
 zsh tests/wait.zsh bin/vmq "$TMPDIR/vmq-w"                 # 큐가 바뀌면 기다리는 acquire 가 깸(6가지, 약 20초)
 zsh tests/values.zsh bin/vmq "$TMPDIR/vmq-v"               # 다른 세션이 적는 라벨과 차례 파일의 줄, print -r(25가지)
+zsh tests/scripts.zsh bin/vmq "$TMPDIR/vmq-f"            # 스크립트용 함수와 두 README 의 표(36가지, Git Bash 는 3번을 건너뛰어 32가지)
 ```
 
 모든 항목이 맞으면 종료 코드 0 입니다. 큐를 바꾸면 바꾼 줄을 복사본에서 일부러 깨 시험이 실패하는 것을 본 뒤 믿습니다.

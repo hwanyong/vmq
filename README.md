@@ -122,7 +122,7 @@ The CLI and library read these. For the mod, which runs `bin/vmq` from inside Cl
 | `VMQ_CACHE` | macOS `~/Library/Caches/vmq`, Linux `$XDG_CACHE_HOME/vmq` (`~/.cache/vmq`) | The mod's shared read cache |
 | `VMQ_REGISTRY` | `$VMQ_DATA/resources.tsv` | Target list |
 | `VMQ_HOSTS_FILE` | `$VMQ_DATA/hosts.tsv` | More SSH addresses per Mac |
-| `VM_QUEUE_DIR` | `$VMQ_DATA/queue` | The queue. Keep it on a local disk: `mkdir` is the lock and is not trusted to be atomic on SMB |
+| `VM_QUEUE_DIR` | `$VMQ_DATA/queue` | The queue. Keep it on a local disk: the lock is an fcntl file lock (`zsystem flock`), which vmq does not rely on over SMB or other network disks. Do not share one queue between Macs: a turn's holding process is looked up on the Mac that runs the command |
 | `VM_QUEUE_LEASE` | 1200 | Seconds a turn lives after its last activity |
 | `VM_QUEUE_HOLD_MAX` | 3600 | Seconds a turn lives after its last control command while its holding process is alive |
 | `VM_QUEUE_STARVE` | 1800 | Seconds after which a waiting turn reserves free targets among its candidates |

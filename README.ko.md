@@ -122,7 +122,7 @@ CLI 와 라이브러리가 읽습니다. Claude Code 안에서 `bin/vmq` 를 실
 | `VMQ_CACHE` | macOS `~/Library/Caches/vmq`, Linux `$XDG_CACHE_HOME/vmq`(`~/.cache/vmq`) | mod 가 세션들과 함께 쓰는 읽기 캐시 |
 | `VMQ_REGISTRY` | `$VMQ_DATA/resources.tsv` | 대상 목록 |
 | `VMQ_HOSTS_FILE` | `$VMQ_DATA/hosts.tsv` | Mac 마다 더 시도할 SSH 주소 |
-| `VM_QUEUE_DIR` | `$VMQ_DATA/queue` | 큐. 로컬 디스크에 둡니다. 잠금이 `mkdir` 이고, SMB 에서는 `mkdir` 이 원자적이라고 믿지 않습니다 |
+| `VM_QUEUE_DIR` | `$VMQ_DATA/queue` | 큐. 로컬 디스크에 둡니다. 잠금은 fcntl 파일 잠금(`zsystem flock`)이고, SMB 같은 네트워크 디스크에서 이 잠금이 지켜진다고 보지 않습니다. 큐 하나를 여러 Mac 이 함께 쓰지 않습니다. 차례를 쥔 프로세스는 명령을 실행한 Mac 에서 찾습니다 |
 | `VM_QUEUE_LEASE` | 1200 | 마지막 활동에서 차례가 유지되는 초 |
 | `VM_QUEUE_HOLD_MAX` | 3600 | 쥔 프로세스가 살아 있을 때 마지막 제어 명령에서 차례가 유지되는 초 |
 | `VM_QUEUE_STARVE` | 1800 | 기다리는 차례가 자기 후보 중 빈 대상을 맡아 두기 시작하는 초 |

@@ -10,8 +10,9 @@
 # Target list: VMQ_REGISTRY (default $VMQ_DATA/resources.tsv). One line per target: <name> <Mac> <roles> <os> (tab-separated).
 # One list per Mac.
 # Queue: VMQ_DIR (default $VMQ_DATA/queue). Keep it on this Mac's local disk: the fcntl lock (vmq_lock below) is not
-# relied on over SMB or other network disks, and a turn's holding process is looked up with this Mac's ps. A target on another Mac uses the queue of the Mac that runs the command driving it. A tool that runs
-# itself again on another Mac sets VM_QUEUE_INTERNAL=1 there to skip the check.
+# relied on over SMB or other network disks, and a turn's holding process is looked up with this Mac's ps. A target on
+# another Mac uses the queue of the Mac that runs the command driving it. A tool that runs itself again on another Mac sets
+# VM_QUEUE_INTERNAL=1 there to skip the check.
 #
 # One turn = one request. A request is a list of groups, and each group gets one candidate. A group is comma-separated
 # candidates (`Server1,Server2`, or a role `@server`). One candidate can be several targets joined with `+`

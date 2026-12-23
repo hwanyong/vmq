@@ -88,8 +88,8 @@ check "5. the same with git answering and the commit there: 0 (got $rc)" '(( rc 
 $V release T1 >/dev/null 2>&1
 
 # 7
-g new checkout -b nul; printf '#\0path[$(touch %s/ran)1]\0x\n%s\ttools\tthe fix\n' $D $fix > $D/new/.vmq-required; g new commit -am nul; g new checkout main
-VMQ_REQUIRED_REF=nul; tool $D/old/tools; check "7. a list with a NUL byte: nothing in it runs and its lines are judged (got $rc)" "[[ ! -e \$D/ran ]] && $lacks"
+g new checkout -b nulbyte; printf '#\0path[$(touch %s/ran)1]\0x\n%s\ttools\tthe fix\n' $D $fix > $D/new/.vmq-required; g new commit -am nulbyte; g new checkout main
+VMQ_REQUIRED_REF=nulbyte; tool $D/old/tools; check "7. a list with a NUL byte: nothing in it runs and its lines are judged (got $rc)" "[[ ! -e \$D/ran ]] && $lacks"
 unset VMQ_REQUIRED_REF
 
 # 6

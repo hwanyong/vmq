@@ -70,8 +70,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Install zsh, jq and procps from Ubuntu 22.04
-        run: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq zsh jq procps >/dev/null && zsh -c 'print zsh $ZSH_VERSION'
+      - name: Install zsh, jq, git and procps from Ubuntu 22.04
+        run: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq zsh jq git procps >/dev/null && zsh -c 'print zsh $ZSH_VERSION'
       - name: Syntax
         run: for f in bin/vmq bin/vmq-main bin/vmq-ssh-e lib/*.zsh tests/*.zsh; do zsh -n "$f" || exit 1; done
       - name: Read check (tests/peek.zsh)

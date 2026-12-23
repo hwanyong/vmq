@@ -278,29 +278,99 @@ vmq_owner() { vmq_owner_name || return 1; print -r -- $REPLY }
 # that holds a turn for half an hour). The old tool does not have the new check itself, but it always sources this file, so
 # vmq_require checks here. The list is read from main, not the work tree, so a new line applies to running scripts at once.
 # Before adding a line, check that the work trees of running scripts have that commit (a refused script's cleanup is refused too).
+# A git failure is not an answer (0.5.6). Up to 0.5.5 any exit code but 0 was one: a merge-base or diff that failed read as
+# "commit missing" and refused a tool that has it, and a failed read of the repository or the list let an old tool pass. Now each
+# git command that fails is run once more (vmq_tool_git), and when it fails again the return is 1 with git's own stderr.
+# Normal negatives do not come from a failing git: no .git in the folder or above it (vmq_tool_in_repo), no main branch, no list.
 VMQ_CALLER=${ZSH_ARGZERO:A}
 [[ -f $VMQ_CALLER ]] && VMQ_CALLER_DIR=${VMQ_CALLER:h} || VMQ_CALLER_DIR=$PWD
+
+# git for vmq_tool_current: vmq_tool_git <arguments> → REPLY its stdout, reply=(its stderr), the return is its exit code. 0 and 1
+# are answers (1: not an ancestor, or a difference); any other is run once more after VMQ_TOOL_GIT_WAIT hundredths of a second.
+VMQ_TOOL_GIT_WAIT=50
+vmq_tool_git() {
+  local all rc try
+  for try in 1 2; do
+    # stdout goes to the outer $(…) through fd 3 and stderr to err, so a warning is never read as output
+    all=$( { err=$(git "$@" 2>&1 >&3 3>&-) && rc=0 || rc=$?; } 3>&1; print -rn -- $'\0'"$rc"$'\0'"$err")
+    REPLY=${${all%%$'\0'*}%$'\n'}; all=${all#*$'\0'}
+    rc=${all%%$'\0'*}; reply=("${all#*$'\0'}")
+    (( rc > 1 && try == 1 )) || break
+    zselect -t $VMQ_TOOL_GIT_WAIT || true
+  done
+  return $rc
+}
+
+# 0 when the folder or one above it on the same file system has .git: vmq_tool_in_repo <folder>. git exits 128 both for "not a
+# repository" and for one it could not read, so this is not asked of git. git stops at a file system boundary too.
+vmq_tool_in_repo() {
+  local d=$1 dev
+  local -a st
+  zstat -A st +device -- $d 2>/dev/null && dev=$st[1]
+  while true; do
+    [[ -e $d/.git ]] && return 0
+    [[ $d == / || $d == ${d:h} ]] && return 1
+    d=${d:h}
+    zstat -A st +device -- $d 2>/dev/null && [[ $st[1] != $dev ]] && return 1
+  done
+}
+
+# git could not answer: vmq_tool_unread <what was read> <git's stderr>. Always 1.
+vmq_tool_unread() {
+  print -u2 "vmq: refused because git could not read whether this tool has the main commits needed to drive targets (nothing was done; tried twice)."
+  print -u2 -r -- "  tool: $VMQ_CALLER"
+  print -u2 -r -- "  could not read: $1"
+  print -u2 -r -- "  git: ${2:-no message}"
+  print -u2 "  This does not say a commit is missing. Run the command again; if it stays, fix what git reports."
+  return 1
+}
+
 vmq_tool_current() {
-  local top c paths note line ref=refs/heads/${VMQ_REQUIRED_REF:-main}
-  local -a missing
-  top=$(git -C "$VMQ_CALLER_DIR" rev-parse --show-toplevel 2>/dev/null) || return 0
-  git -C "$top" cat-file -e $ref:.vmq-required 2>/dev/null || return 0
-  while IFS=$'\t' read -r c paths note; do
+  local top c paths note line main list err rc head REPLY branch=${VMQ_REQUIRED_REF:-main}
+  local -a missing f reply
+  # Without git nothing can be checked, as before
+  (( $+commands[git] || $+functions[git] )) && vmq_tool_in_repo $VMQ_CALLER_DIR || return 0
+  vmq_tool_git -C "$VMQ_CALLER_DIR" rev-parse --is-inside-work-tree --show-toplevel && rc=0 || rc=$?
+  [[ $REPLY == false* ]] && return 0   # in .git itself, such as a hook
+  (( rc == 0 )) || { vmq_tool_unread "the work tree of $VMQ_CALLER_DIR" "$reply[1]"; return 1 }
+  top=${REPLY#*$'\n'}
+  # for-each-ref prints nothing and exits 0 for no such branch; a branch file it could not read is a warning on stderr
+  vmq_tool_git -C "$top" for-each-ref --format='%(objectname)' refs/heads/$branch && rc=0 || rc=$?
+  main=$REPLY
+  (( rc )) || [[ -z $main && -n $reply[1] ]] && { vmq_tool_unread "branch $branch of $top" "$reply[1]"; return 1 }
+  [[ -n $main ]] || return 0
+  vmq_tool_git -C "$top" ls-tree --name-only $main -- .vmq-required || { vmq_tool_unread "the files of branch $branch" "$reply[1]"; return 1 }
+  [[ -n $REPLY ]] || return 0
+  vmq_tool_git -C "$top" cat-file blob $main:.vmq-required || { vmq_tool_unread ".vmq-required on branch $branch" "$reply[1]"; return 1 }
+  list=$REPLY
+  for line in "${(@f)list}"; do
+    f=("${(@ps:\t:)line}"); c=$f[1] paths=${f[2]:-} note=${(pj:\t:)f[3,-1]}
     [[ -z $c || $c == \#* ]] && continue
-    git -C "$top" merge-base --is-ancestor "$c" HEAD 2>/dev/null && continue
-    [[ -n $paths ]] && git -C "$top" diff --quiet $ref -- ${=paths} 2>/dev/null && continue
+    vmq_tool_git -C "$top" merge-base --is-ancestor "$c" HEAD && rc=0 || rc=$?
+    (( rc )) || continue
+    (( rc > 1 )) && err="${reply[1]:-exit code $rc}" || err=
+    if [[ -n $paths ]]; then
+      vmq_tool_git -C "$top" diff --quiet $main -- ${=paths} && rc=0 || rc=$?
+      (( rc )) || continue
+      (( rc > 1 )) && { vmq_tool_unread "the difference of $paths from branch $branch" "$reply[1]"; return 1 }
+    fi
+    # The paths differ (or the line has none), so the answer is merge-base's
+    [[ -n $err ]] && { vmq_tool_unread "whether HEAD of $top has commit $c ($note)" "$err"; return 1 }
     missing+=("$c"$'\t'"$paths"$'\t'"$note")
-  done < <(git -C "$top" show $ref:.vmq-required)
+  done
   (( ${#missing} )) || return 0
+  vmq_tool_git -C "$top" rev-parse --short HEAD && head=$REPLY || head="could not be read"
   print -u2 "vmq: refused because this tool's version lacks main commits needed to drive targets (nothing was done)."
   print -u2 -r -- "  tool: $VMQ_CALLER"
-  print -u2 -r -- "  work tree: $top (HEAD $(git -C "$top" rev-parse --short HEAD 2>/dev/null))"
+  print -u2 -r -- "  work tree: $top (HEAD $head)"
   for line in $missing; do
-    IFS=$'\t' read -r c paths note <<< "$line"
-    print -u2 -r -- "  missing commit: $c $note"
-    print -u2 -r -- "    fix: merge main into the branch (git -C ${(q)top} merge ${ref#refs/heads/}) or check out those paths from it (git -C ${(q)top} checkout ${ref#refs/heads/} -- $paths)"
+    f=("${(@ps:\t:)line}"); paths=$f[2]
+    print -u2 -r -- "  missing commit: $f[1] ${(pj:\t:)f[3,-1]}"
+    line="    fix: merge $branch into the branch (git -C ${(q)top} merge $branch)"
+    [[ -n $paths ]] && line+=" or check out those paths from it (git -C ${(q)top} checkout $branch -- $paths)"
+    print -u2 -r -- "$line"
   done
-  print -u2 -r -- "  list: .vmq-required on branch ${ref#refs/heads/}"
+  print -u2 -r -- "  list: .vmq-required on branch $branch"
   return 1
 }
 

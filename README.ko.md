@@ -223,7 +223,7 @@ vmq_require TestServer || exit 1
 | 만료 | `VM_QUEUE_LEASE` 초 동안 활동이 없는 차례는 지워집니다. Windows(Git Bash)에서는 Cygwin 이 exec 때 시작 시각을 새로 정하므로, 시작 시각 대신 프로세스 그룹과 세션 번호로 프로세스를 가립니다. `vmq_require` 는 부른 셸의 PID 와 시작 시각을 차례에 적고, 그 프로세스가 살아 있는 동안은 마지막 제어 명령 또는 `vmq_keepalive` 에서 `VM_QUEUE_HOLD_MAX` 초까지 차례를 지우지 않습니다. 시작 시각은 `LC_ALL=C TZ=UTC` 로 읽으므로 다시 쓰인 PID 를 살아 있는 것으로 보지 않습니다 |
 | 끝난 사슬 | 사슬은 차례를 한 번 받아 대상을 다루고 끝나는 셸입니다. `vmq_chain_mark <pid> <대상>…` 가 그 셸을 차례에 적습니다. 사슬이 끝난 차례는 그 뒷정리가 놓거나 만료될 때까지 같은 소유자의 다음 `acquire` 에도 넘기지 않으므로, 뒷정리가 다음 사슬의 대상을 다루지 않습니다 |
 | 차례 고정 | `VM_QUEUE_TICKET=<키>` 를 주면 `vmq_require` · `vmq_keepalive` · `vmq_chain_of` · `vmq_chain_mark` · `vmq release` · `vmq mine` 이 그 차례에만 동작하므로, 뒷정리가 같은 소유자의 새 차례에 적용되지 않습니다 |
-| 도구의 판 | 부른 스크립트가 있는 git 작업 트리의 `main` 에 `.vmq-required`(줄 형식 `<커밋>\t<경로>\t<설명>`)가 있으면, HEAD 가 줄마다 그 커밋을 포함하거나 그 경로가 `main` 과 같을 때만 `vmq_require` 가 통과합니다. 오래된 작업 트리의 도구는 `main` 에 들어간 고침 없이 대상을 다루지 못합니다 |
+| 도구의 판 | 부른 스크립트가 있는 git 작업 트리의 `main` 에 `.vmq-required`(줄 형식 `<커밋>\t<경로>\t<설명>`)가 있으면, HEAD 가 줄마다 그 커밋을 포함하거나 그 경로가 `main` 과 같을 때만 `vmq_require` 가 통과합니다. 오래된 작업 트리의 도구는 `main` 에 들어간 고침 없이 대상을 다루지 못합니다. git 명령이 실패하면(종료 코드가 0 · 1 이 아님) 한 번 더 실행하고, 다시 실패하면 `vmq_require` 가 `git could not read` 와 git 의 stderr 를 내고 거절합니다. 0.5.5 까지는 이런 실패로 커밋이 있는 도구를 거절하거나 오래된 도구를 통과시켰습니다 |
 | 차례 없는 읽기 | `lib/peek.zsh` 가 읽기 명령과 인자 규칙을 갖습니다. 명령을 잇거나 파일에 쓰는 문법(`;` · `&` · `>` · `<` · 역따옴표 · `$(` · 줄바꿈)과 목록에 없는 명령은 접속하기 전에 거절합니다. 다른 소유자가 잡은 대상에서 읽은 값은 그 소유자가 다루는 도중의 상태이므로 시험 근거로 쓰지 않습니다 |
 | 읽기 실패 | 차례 파일이나 프로세스 목록(`ps`)을 읽지 못하면 vmq 는 큐를 바꾸지 않고 이유를 stderr 에 한 번 적습니다. 기다리는 `acquire` · `run` 은 2초 뒤 다시 읽고(기다림이 다 되면 종료 코드 75), `vmq_keepalive` 는 75 를, 다른 명령은 1 을 돌려줍니다. 0.5.0 전에는 읽지 못한 값을 빈 값으로 보았고, 빈 `procs` 줄 때문에 살아 있는 차례를 만료로 지웠습니다 |
 | 차례 파일의 값 | 차례 파일은 한 줄에 `이름=값` 하나이므로, 라벨(`-l` · `VM_QUEUE_LABEL`) · `CLAUDE_CODE_SESSION_ID` 와 다른 모든 줄에 제어 문자(줄바꿈 · 탭)를 받지 않습니다. `acquire` · `run` 은 아무것도 쓰지 않고 종료 코드 1 로 끝납니다. vmq 는 라벨과 다른 값을 적힌 그대로(`print -r`, 백슬래시 포함) 출력합니다. 두 차례가 한 대상을 잡은 큐는 위의 읽기 실패로 다루고 두 차례 파일을 적습니다. 그때 `vmq force-release <대상>` 은 그 대상을 잡은 차례를 모두 지웁니다. 같은 줄이 두 번 든 차례 파일도 읽기 실패로 다루고 그 파일을 적으며, 그 파일을 지우면 큐를 다시 읽습니다. 0.5.4 전에는 줄바꿈이 든 라벨이 줄을 더 썼고(`acquire -l $'x\nheld=T1'` 이 다른 차례가 잡은 T1 을 기다리는 차례도 잡은 것으로 만들었습니다), 0.5.0 전의 vmq 는 라벨의 `\n` 을 줄바꿈으로 썼으며, `vmq status` 는 `\u` 를 NUL 바이트로 바꿨습니다 |
@@ -308,6 +308,7 @@ zsh tests/handoff.zsh bin/vmq "$TMPDIR/vmq-h"              # 설치된 판으로
 zsh tests/wait.zsh bin/vmq "$TMPDIR/vmq-w"                 # 큐가 바뀌면 기다리는 acquire 가 깸(6가지, 약 20초)
 zsh tests/values.zsh bin/vmq "$TMPDIR/vmq-v"               # 다른 세션이 적는 라벨과 차례 파일의 줄, print -r(25가지)
 zsh tests/scripts.zsh bin/vmq "$TMPDIR/vmq-f"            # 스크립트용 함수와 두 README 의 표(36가지, Git Bash 는 3번을 건너뛰어 32가지)
+zsh tests/tool-version.zsh bin/vmq "$TMPDIR/vmq-tv"       # .vmq-required 와 git 명령의 실패(34가지)
 ```
 
 모든 항목이 맞으면 종료 코드 0 입니다. 큐를 바꾸면 바꾼 줄을 복사본에서 일부러 깨 시험이 실패하는 것을 본 뒤 믿습니다.

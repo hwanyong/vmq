@@ -43,7 +43,7 @@ export type Snapshot = {
 // Where this host keeps reservations.tsv and the mod's shared read cache (from `vmq paths --json`, lib/paths.zsh).
 // mainFailed: a file in the cache folder holding the last stderr line of a failed automatic vmq-main start (empty after a
 // start that worked), so every new session does not show the same failure again.
-export type DataPaths = { rules: string; cache: string; mainFailed: string }
+export type DataPaths = { rules: string; cache: string; mainFailed: string; queueHost: string }
 
 // What goes before a script of this plugin in a command line. Empty on macOS and Linux (the script runs by its #! line). On
 // Windows a process cannot start a #! script, so it runs through Git Bash: [<Git>\bin\bash.exe, -c, exec "$0" "$@"].

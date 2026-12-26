@@ -47,6 +47,14 @@ On Windows without Git for Windows, Claude Code has only its PowerShell tool and
 
 A group is a target name, comma-separated candidates (`Server1,Server2`), a role (`@server`), or targets joined with `+` that are taken together (`Server2+Client2`). `@server+@client` takes a server and a client on the same Mac. Exit codes: 0 done, 1 refused or error, 2 usage, 75 still waiting.
 
+## Another Mac
+
+When sessions on two Macs drive the same targets, one Mac has the target list and the queue, and the other is connected with `vmq connect <ssh address> --name <name>` (README "One queue for several Macs"). The commands above are then the same on both. `vmq connect` alone shows which queue this Mac uses. Before adding a target on a Mac, check that: do not add on a second Mac a target another Mac's list already has.
+
+- `vmq: could not reach the queue on …`: do not drive the target. Try again, and tell the user when it stays.
+- Read reservations with `vmq reservations`; `vmq-main` runs on the queue Mac.
+- A command that takes longer than an hour without control commands: `vmq run -k <seconds> <group>… -- <command…>`.
+
 ## Adding and removing targets
 
 Use this when the user asks to add, register, list or remove a VM, device, simulator, desktop or build slot ("add my two test VMs", "register the Mac mini desktop"). Change the target list only with these commands, never by editing the file: they check the values, refuse a name that exists, refuse to remove a target a turn holds, and log the change.

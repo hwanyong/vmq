@@ -11,7 +11,8 @@
 # One list per Mac.
 # Queue: VMQ_DIR (default $VMQ_DATA/queue). Keep it on this Mac's local disk: the fcntl lock (vmq_lock below) is not
 # relied on over SMB or other network disks, and a turn's holding process is looked up with this Mac's ps. A target on
-# another Mac uses the queue of the Mac that runs the command driving it. A tool that runs itself again on another Mac sets
+# another Mac uses the queue of the Mac that runs the command driving it, or the queue of the Mac named in $VMQ_DATA/queue-host
+# (lib/remote.zsh: one queue for several Macs). A tool that runs itself again on another Mac sets
 # VM_QUEUE_INTERNAL=1 there to skip the check.
 #
 # One turn = one request. A request is a list of groups, and each group gets one candidate. A group is comma-separated
@@ -81,6 +82,8 @@ VMQ_DIR=${VM_QUEUE_DIR:-$VMQ_DATA/queue}
 VMQ_LEASE=${VM_QUEUE_LEASE:-1200}
 VMQ_STARVE=${VM_QUEUE_STARVE:-1800}
 VMQ_HOLD_MAX=${VM_QUEUE_HOLD_MAX:-3600}
+# One queue for several Macs: whether this Mac uses the queue of another one, and both sides of a forwarded command
+source "$VMQ_ROOT/lib/remote.zsh"
 # What reading the queue found (vmq_scan). Keys are turn file names (<sequence>-<owner>).
 typeset -gA Q_vms Q_file Q_need Q_held Q_alloc Q_busy
 # The queue in memory (vmq_load): Q_text[file] = the turn file's content, Q_mtime[file] = its modification time (last activity),
@@ -123,6 +126,11 @@ typeset -gA VMQ_HOST VMQ_ROLES VMQ_OS
 vmq_load_registry() {
   local name host roles os
   VMQ_HOST=() VMQ_ROLES=() VMQ_OS=()
+  # On a client the list is the queue Mac's. bin/vmq forwards the commands that use it, so it sets VMQ_NO_REGISTRY
+  if [[ -n $VMQ_QUEUE_HOST ]]; then
+    [[ -z ${VMQ_NO_REGISTRY:-} ]] || return 0
+    vmq_fetch_registry || return 1
+  fi
   # VMQ_REGISTRY_OPTIONAL=1 (bin/vmq init and target) reads a missing list as empty without the message
   [[ -r $VMQ_REGISTRY ]] || { [[ -n ${VMQ_REGISTRY_OPTIONAL:-} ]] || print -u2 -r -- "vmq: no target list: $VMQ_REGISTRY (vmq init, then vmq target add)"; return 1 }
   while IFS=$'\t' read -r name host roles os; do
@@ -131,7 +139,6 @@ vmq_load_registry() {
     VMQ_HOST[$name]=$host VMQ_ROLES[$name]=${roles//,/ } VMQ_OS[$name]=${os:--}
   done < "$VMQ_REGISTRY"
 }
-vmq_load_registry
 # ssh options for a Mac: vmq_ssh_opts <identity address> → reply. The identity address (second column of resources.tsv) stays
 # the ssh destination, and the options this function returns go before it: `vmq_ssh_opts $h; ssh "${reply[@]}" $h …`.
 # reply always starts with VMQ_SSH_BASE (below). Then the addresses in hosts.tsv are tried in order, 2 seconds each
@@ -258,16 +265,20 @@ vmq_owner_doghoodie() {
 }
 
 # The owner name: vmq_owner_name → REPLY. It goes into file names, so only letters, digits and . _ - are accepted.
-# VM_QUEUE_OWNER, else CLAUDE_CODE_SESSION_ID, else in a Doghoodie tab the value of vmq_owner_doghoodie.
+# VM_QUEUE_OWNER, else CLAUDE_CODE_SESSION_ID, else CODEX_THREAD_ID (the id Codex gives the commands of a thread), else in a
+# Doghoodie tab the value of vmq_owner_doghoodie. On a client VM_QUEUE_OWNER gets .<client name>, because two Macs can use the
+# same name; the ids are unique already.
 # vmq_owner prints it, for a project's tools.
 vmq_owner_name() {
-  local o=${VM_QUEUE_OWNER:-${CLAUDE_CODE_SESSION_ID:-}}
+  local o=${VM_QUEUE_OWNER:-${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}}
+  [[ -n $VMQ_QUEUE_HOST && -n ${VM_QUEUE_OWNER:-} && $o != *.$VMQ_CLIENT ]] && o+=.$VMQ_CLIENT
   [[ -z $o && -n ${DOGHOODIE_TERMINAL:-} ]] && { vmq_owner_doghoodie || return 1; o=$REPLY }
   [[ -n $o ]] || { print -u2 "vmq: no owner. Set VM_QUEUE_OWNER=<name> (a Claude Code session uses CLAUDE_CODE_SESSION_ID)"; return 1 }
   [[ $o =~ '^[A-Za-z0-9._-]+$' ]] || { print -u2 -r -- "vmq: an owner name takes only letters, digits and . _ -: $o"; return 1 }
   REPLY=$o
 }
 vmq_owner() { vmq_owner_name || return 1; print -r -- $REPLY }
+vmq_load_registry
 
 # Version check of the calling tool: vmq_tool_current. When the script that sourced this file ($ZSH_ARGZERO resolved against the
 # working folder at source time, or that folder when it is not a file) is inside a git work tree and that repository's main
@@ -383,6 +394,11 @@ vmq_tool_current() {
 vmq_log() {
   local t
   vmq_one_line "$*" || { print -u2 -r -- "vmq: a log line takes no control character, so it was not written: ${(q+)*}"; return 1 }
+  if [[ -n $VMQ_QUEUE_HOST ]]; then
+    # A retry of the ssh that forwards a command is on stderr only: logging it would forward again
+    [[ -n $VMQ_FORWARDING ]] || vmq_forward log "$*"
+    return
+  fi
   strftime -s t '%Y-%m-%d %H:%M:%S' $EPOCHSECONDS
   print -r -- "$t $*" >> "$VMQ_DIR/${VMQ_QFILE[log]}"
 }
@@ -439,6 +455,7 @@ typeset -g VMQ_WSL1=0
 # made, or VMQ_LOCK_WAIT ran out), 3 not locked because the queue is in a newer format than this vmq knows.
 vmq_lock() {
   local f="$VMQ_DIR/${VMQ_QFILE[lock]}"
+  [[ -z $VMQ_QUEUE_HOST ]] || { print -u2 -r -- "vmq: this Mac uses the queue on $VMQ_QUEUE_HOST ($VMQ_QUEUE_HOST_FILE), so no queue is changed here"; return 1 }
   (( ! VMQ_WSL1 )) || { print -u2 "vmq: WSL 1 is not supported: its file locks do not keep other processes out. Convert the distribution to WSL 2 (in Windows: wsl --set-version <distribution> 2)"; return 1 }
   [[ -d $VMQ_DIR ]] || mkdir -p "$VMQ_DIR" || return 1
   [[ -e $f ]] || : >> "$f" || return 1
@@ -629,10 +646,10 @@ vmq_touch_files() {
 }
 
 # The lines of a turn file, in this order
-VMQ_LINES=(owner session label created need held active procs chain maker vmq)
+VMQ_LINES=(owner session label created need held active procs chain maker remote host vmq)
 # Writes a turn file: vmq_write <file> <owner> <session> <label> <created> <need> [held] [active] [procs] [chain] [maker]
 # register (bin/vmq) writes a request with it. A turn file that is there is written again with vmq_rewrite, which keeps the
-# lines it is not given. Both add the vmq line with this copy's version.
+# lines it is not given. remote and host are for a turn a client uses (lib/remote.zsh). Both add the vmq line with this copy's version.
 # session is empty outside Claude Code. With VM_QUEUE_OWNER set the owner is a name, so session is what ties the turn to the
 # session that made it (the mod reads it from vmq status --json to judge the turn against that session's state and project).
 # chain is the `<PID>@<start time>` of the chain shell that holds this turn (vmq_chain_mark). A turn whose chain ended
@@ -869,6 +886,7 @@ vmq_expiry() {
   vmq_turn_procs_alive "$REPLY"; rc=$?
   (( rc == 2 )) && return 2
   (( rc == 0 )) && alive=$REPLY
+  vmq_remote_alive $f && alive+="${alive:+ }$REPLY"
   if [[ -n $alive && $active == <-> ]] && (( EPOCHSECONDS - active <= VMQ_HOLD_MAX )); then
     Q_exp=(holdMax $(( VMQ_HOLD_MAX - EPOCHSECONDS + active )) "$alive" $(( EPOCHSECONDS - active )))
     return 0
@@ -1039,7 +1057,7 @@ vmq_chain_ended() {
   local k=${1:-} rc
   [[ -n $k && -n ${Q_held[$k]:-} ]] || return 1
   vmq_get ${Q_file[$k]} chain || return 1
-  vmq_turn_procs_alive $REPLY; rc=$?
+  vmq_line_alive ${Q_file[$k]} "$REPLY"; rc=$?
   (( rc == 2 )) && return 2
   (( rc == 1 ))
 }
@@ -1112,6 +1130,11 @@ vmq_holder_line() {
 # vmq_attach <key> <PID>. Ended processes are dropped from procs. 2 when the process list could not be read (nothing written).
 vmq_attach() {
   local k=$1 me vm procs= rc
+  if vmq_remote_me; then
+    vmq_remote_line ${Q_file[$k]}; me=$REPLY
+    for vm in ${=Q_vms[$k]}; do vmq_rewrite "$VMQ_DIR/$vm/$k" active=$EPOCHSECONDS remote="$me" host=$VMQ_REMOTE; done
+    return
+  fi
   vmq_turn_proc_id $2; rc=$?
   (( rc == 2 )) && return 2
   (( rc == 0 )) || return 0
@@ -1132,18 +1155,26 @@ vmq_attach() {
 # so it applies from the moment the chain shell ends.
 vmq_chain_mark() {
   [[ ${VM_QUEUE_INTERNAL:-} == 1 ]] && return 0
+  [[ -n $VMQ_QUEUE_HOST ]] && { vmq_client_chain_mark "$@"; return }
   local pid=$1 owner vm k chain rc ok=0
+  local -a line
   shift
-  vmq_proc_id $pid; rc=$?
-  (( rc == 1 )) && { print -u2 -r -- "vmq: no chain process $pid"; return 1 }
-  (( rc == 0 )) || return 1
-  chain=$REPLY
+  # For a client's chain (bin/vmq chain-mark) the process is the one the client read
+  if vmq_remote_me; then
+    chain=$REPLY
+  else
+    vmq_proc_id $pid; rc=$?
+    (( rc == 1 )) && { print -u2 -r -- "vmq: no chain process $pid"; return 1 }
+    (( rc == 0 )) || return 1
+    chain=$REPLY
+  fi
   vmq_owner_name || return 1; owner=$REPLY
   vmq_lock || return 1
   {
     if vmq_sync $owner && vmq_holds $owner "$@"; then
       ok=1 k=$REPLY
-      for vm in ${=Q_vms[$k]}; do vmq_rewrite "$VMQ_DIR/$vm/$k" active=$EPOCHSECONDS chain=$chain; done
+      [[ -n ${VMQ_REMOTE:-} ]] && { vmq_remote_line ${Q_file[$k]}; line=(remote="$REPLY" host=$VMQ_REMOTE) }
+      for vm in ${=Q_vms[$k]}; do vmq_rewrite "$VMQ_DIR/$vm/$k" active=$EPOCHSECONDS chain=$chain $line; done
       vmq_log "chain $owner ${Q_vms[$k]} $chain"
     fi
   } always { vmq_unlock }
@@ -1153,6 +1184,7 @@ vmq_chain_mark() {
 # 1 when there is no turn (also when VM_QUEUE_TICKET differs from the current turn, vmq_ticket_ok, or the queue could not be
 # read). It is a read, so the time of a turn held by an ended chain is not written (vmq_sync).
 vmq_chain_of() {
+  [[ -n $VMQ_QUEUE_HOST ]] && { vmq_client_chain_of "$@"; return }
   local owner ok=0 out=
   vmq_owner_name || return 1; owner=$REPLY
   vmq_lock || return 1
@@ -1180,6 +1212,7 @@ vmq_chain_of() {
 VMQ_KEEPALIVE=$(( VMQ_HOLD_MAX / 6 ))
 vmq_keepalive() {
   [[ ${VM_QUEUE_INTERNAL:-} == 1 ]] && return 0
+  [[ -n $VMQ_QUEUE_HOST ]] && { vmq_client_keepalive; return }
   local owner me vm k rc why=
   vmq_owner_name || return 1; owner=$REPLY
   vmq_lock; rc=$?
@@ -1196,6 +1229,9 @@ vmq_keepalive() {
         why="owner $owner has no turn (it expired, was force-released or was never taken)"
       elif [[ -z ${Q_held[$k]:-} ]]; then
         why="turn ${k%%-*} of owner $owner is still waiting and holds no target"
+      elif [[ -n ${VMQ_REMOTE:-} ]]; then
+        # A client's process: it is in the turn when it has an entry, also an old one (it was cut off and is back)
+        if vmq_remote_known ${Q_file[$k]}; then vmq_attach $k; else why="process ${VMQ_REMOTE_PROC:-?} of $VMQ_REMOTE is not in turn ${k%%-*} (vmq_require was not called from that shell)"; fi
       # vmq_load read this shell's start with the turn files' processes, so this reads no process list again
       elif ! vmq_turn_proc_id $$; then
         print -u2 -r -- "vmq: could not read the start time of this shell (pid $$)"
@@ -1249,7 +1285,9 @@ vmq_keepalive_or_exit() {
 vmq_require() {
   [[ ${VM_QUEUE_INTERNAL:-} == 1 ]] && return 0
   local owner vm k ok=0
-  vmq_tool_current || return 1
+  # For a client's command (bin/vmq require) the client checked its tool
+  [[ -n ${VMQ_REMOTE:-} ]] || vmq_tool_current || return 1
+  [[ -n $VMQ_QUEUE_HOST ]] && { vmq_client_require "$@"; return }
   vmq_owner_name || return 1; owner=$REPLY
   vmq_lock || return 1
   {
@@ -1264,7 +1302,7 @@ vmq_require() {
         vmq_holder_line $vm
         print -u2 -r -- "vmq: no turn for $vm (owner $owner). Holder now: $REPLY"
       done
-      print -u2 -r -- "  take a turn first: $VMQ_ROOT/bin/vmq acquire [-l label] $* (state: vmq status)"
+      print -u2 -r -- "  take a turn first: ${${VMQ_REMOTE:+vmq}:-$VMQ_ROOT/bin/vmq} acquire [-l label] $* (state: vmq status)"
     fi
   } always { vmq_unlock }
   (( ok ))

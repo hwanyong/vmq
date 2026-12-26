@@ -122,11 +122,11 @@ CLI 와 라이브러리가 읽습니다. Claude Code 안에서 `bin/vmq` 를 실
 | `VMQ_CACHE` | macOS `~/Library/Caches/vmq`, Linux `$XDG_CACHE_HOME/vmq`(`~/.cache/vmq`) | mod 가 세션들과 함께 쓰는 읽기 캐시 |
 | `VMQ_REGISTRY` | `$VMQ_DATA/resources.tsv` | 대상 목록 |
 | `VMQ_HOSTS_FILE` | `$VMQ_DATA/hosts.tsv` | Mac 마다 더 시도할 SSH 주소 |
-| `VM_QUEUE_DIR` | `$VMQ_DATA/queue` | 큐. 로컬 디스크에 둡니다. 잠금은 fcntl 파일 잠금(`zsystem flock`)이고, SMB 같은 네트워크 디스크에서 이 잠금이 지켜진다고 보지 않습니다. 큐 하나를 여러 Mac 이 함께 쓰지 않습니다. 차례를 쥔 프로세스는 명령을 실행한 Mac 에서 찾습니다 |
+| `VM_QUEUE_DIR` | `$VMQ_DATA/queue` | 큐. 로컬 디스크에 둡니다. 잠금은 fcntl 파일 잠금(`zsystem flock`)이고, SMB 같은 네트워크 디스크에서 이 잠금이 지켜진다고 보지 않습니다. 차례를 쥔 프로세스는 명령을 실행한 Mac 에서 찾으므로 이 폴더를 여러 Mac 이 함께 쓰지 않습니다. 여러 Mac 에서는 `vmq connect` 를 씁니다(「여러 Mac 이 큐 하나를 쓰기」). 이 변수를 주면 `vmq connect` 는 적용되지 않습니다 |
 | `VM_QUEUE_LEASE` | 1200 | 마지막 활동에서 차례가 유지되는 초 |
 | `VM_QUEUE_HOLD_MAX` | 3600 | 쥔 프로세스가 살아 있을 때 마지막 제어 명령에서 차례가 유지되는 초 |
 | `VM_QUEUE_STARVE` | 1800 | 기다리는 차례가 자기 후보 중 빈 대상을 맡아 두기 시작하는 초 |
-| `VM_QUEUE_OWNER` | `CLAUDE_CODE_SESSION_ID` | 소유자 이름(영문 · 숫자 · `. _ -`). 따로 대상을 다루는 하위 에이전트에는 따로 줍니다 |
+| `VM_QUEUE_OWNER` | `CLAUDE_CODE_SESSION_ID`, 없으면 `CODEX_THREAD_ID` | 소유자 이름(영문 · 숫자 · `. _ -`). 따로 대상을 다루는 하위 에이전트에는 따로 줍니다 |
 | `VM_QUEUE_LABEL` | 없음 | 차례의 설명. `-l` 과 같습니다 |
 | `VM_QUEUE_TICKET` | 없음 | `vmq_require` · `vmq release` 등을 차례 키 하나(`vmq ticket`)에 고정합니다 |
 | `VM_QUEUE_INTERNAL` | 없음 | `1` 이면 검사를 건너뜁니다. 다른 Mac 에서 자기를 다시 실행하는 도구가 씁니다 |
@@ -140,12 +140,13 @@ CLI 와 라이브러리가 읽습니다. Claude Code 안에서 `bin/vmq` 를 실
 |---|---|
 | `vmq acquire [-w 초] [-l 설명] <묶음>…` | 묶음마다 후보 하나를 받습니다. 기본 90초 기다리고, 종료 코드 75 는 아직 기다리는 중입니다(다시 실행합니다) |
 | `vmq release [<대상>…]` | 내 차례를 놓습니다. 대상을 주면 그 대상만 놓습니다 |
-| `vmq run [-l 설명] <묶음>… -- <명령…>` | 차례를 받아 `VM_QUEUE_GRANTED` · `VM_QUEUE_RUN` 과 함께 명령을 실행하고, 만들거나 넘겨받은 차례를 놓습니다(TERM · INT · HUP 에도 놓습니다) |
+| `vmq run [-l 설명] [-k 초] <묶음>… -- <명령…>` | 차례를 받아 `VM_QUEUE_GRANTED` · `VM_QUEUE_RUN` 과 함께 명령을 실행하고, 만들거나 넘겨받은 차례를 놓습니다(TERM · INT · HUP 에도 놓습니다). `-k` 는 명령이 실행되는 동안 그 초만큼 차례를 갱신합니다. `VM_QUEUE_HOLD_MAX` 보다 오래 걸리는 명령에 씁니다 |
 | `vmq status [--json] [<대상>…]` | 대상마다 잡은 소유자와 기다리는 소유자 |
 | `vmq mine` · `vmq ticket` | 내가 잡은 대상 · 내 차례 키 |
 | `vmq ended <대상>` | 그 대상에서 내 마지막 차례가 끝난 사건(`released` · `expired` · `force-released`) · 시각 · 그 뒤 잡은 소유자 |
 | `vmq force-release <대상>` | 그 대상을 잡은 차례를 지웁니다(두 차례가 잡았으면 둘 다 지웁니다. 「차례 파일의 값」 참고). 사용자가 지시할 때, 또는 쥔 프로세스가 끝난 차례에 `vmq-main` 이 씁니다 |
 | `vmq list` · `vmq init` · `vmq target add` · `vmq target remove` | 대상 목록(「대상」) |
+| `vmq connect` · `vmq reservations` | 다른 Mac 의 큐를 씁니다(「여러 Mac 이 큐 하나를 쓰기」) · 예약 줄을 출력합니다 |
 | `vmq paths [--json]` | 이 호스트에서 데이터 폴더 · 대상 목록 · 큐 · 캐시가 있는 곳, 실행된 vmq 의 폴더(`root`)와 판 |
 | `vmq peek-check '<명령 한 줄>'` | 차례 없이 실행해도 되는 읽기인지 판별합니다 |
 | `/vmq` · `/vmq-main` | pane 을 엽니다 · `vmq-main` 세션을 엽니다 |
@@ -242,7 +243,7 @@ vmq_require TestServer || exit 1
 | `now` · `lease` · `holdMax` · `starve` | 판정한 시각(epoch 초)과 상한(초) |
 | `owner` | 부른 쪽의 소유자, 없으면 `null` |
 | `targets[]` | 대상마다 `name` · `host` · `roles[]` · `os`(`-` 이면 `null`) · `holder`(키 또는 `null`) · `assigned` · `reserved` · `waiting[]` |
-| `requests[]` | 준 대상에 파일이 있는 차례마다 `key`(`<일련번호>-<소유자>`) · `seq` · `owner` · `session`(차례를 등록한 셸의 `CLAUDE_CODE_SESSION_ID`, Claude Code 밖이면 `null`) · `isMine` · `label` · `need[]` · `targets[]` · `held[]` · `assigned[]` · `created` · `active` · `procs[]` · `alive[]` · `expiry` · `vmq`(그 차례를 마지막에 쓴 vmq 의 판, 0.5.0 전이면 `null`) |
+| `requests[]` | 준 대상에 파일이 있는 차례마다 `key`(`<일련번호>-<소유자>`) · `seq` · `owner` · `session`(차례를 등록한 셸의 `CLAUDE_CODE_SESSION_ID`, Claude Code 밖이면 `null`) · `isMine` · `label` · `need[]` · `targets[]` · `held[]` · `assigned[]` · `created` · `active` · `procs[]` · `alive[]` · `expiry` · `host`(그 차례를 쓰는 Mac, 큐가 있는 Mac 이면 `null`) · `vmq`(그 차례를 마지막에 쓴 vmq 의 판, 0.5.0 전이면 `null`) |
 | `expiry` | `basis` 가 `holdMax`(쥔 프로세스가 살아 있어 `active` 에서 `holdMax` 초에 만료) 또는 `lease`(마지막 활동에서 `lease` 초에 만료), `seconds` 는 남은 초, `since` 는 그 기준에서 지난 초 |
 
 ## 예약
@@ -260,6 +261,31 @@ vmq_require TestServer || exit 1
 
 Claude Code 밖에서 등록한 차례(`CLAUDE_CODE_SESSION_ID` 가 없는 셸, 예: cron 작업의 `VM_QUEUE_OWNER=build-1`)는 세션이 없어 프로젝트를 알 수 없으므로 판정하지 않습니다. Claude Code 세션 안에서 `VM_QUEUE_OWNER` 로 등록한 차례는 `session` 으로 그 세션에 속합니다.
 
+## 여러 Mac 이 큐 하나를 쓰기
+
+두 Mac 의 세션이 같은 대상을 다루면 큐는 하나여야 합니다. Mac 마다 큐를 두면 양쪽이 같은 대상을 동시에 내줍니다. 대상 목록과 큐는 Mac 한 대(큐가 있는 Mac)에만 두고, 나머지 Mac 을 거기에 연결합니다. 다른 Mac 에서:
+
+```sh
+vmq connect 10.10.10.2 --name mini   # 큐가 있는 Mac 의 ssh 주소와 이 Mac 의 이름
+vmq connect                          # 이 Mac 이 쓰는 큐를 보여 줍니다
+vmq connect --off                    # 자기 큐로 되돌립니다
+```
+
+연결한 뒤 그 Mac 의 `vmq` 와 `vmq_require` · `vmq_keepalive` · `vmq_chain_mark` · `vmq_chain_of` · `vmq_log` 는 ssh 로 큐가 있는 Mac 에서 실행됩니다. `vmq run` 은 차례를 거기서 받고 명령은 이 Mac 에서 실행합니다. 스크립트는 고치지 않아도 됩니다. 명령마다 0.2 ~ 0.5초가 더 걸립니다(2026-12-25 에 두 Mac 사이에서 측정).
+
+- **필요한 것:** 그 Mac 에서 큐가 있는 Mac 으로 묻지 않고 되는 ssh 접속, 그리고 양쪽의 vmq 0.6.0 이상. 설치한 plugin 이 아닌 `bin/vmq` 를 쓰려면 `--bin <경로>` 를 줍니다. 자기 대상이 등록된 Mac 에서는 `vmq connect` 가 거절합니다.
+- **주소:** 대상 목록의 둘째 열은 연결한 모든 Mac 에서 쓰이므로 `localhost` 가 아니라 어느 Mac 에서나 되는 주소를 적습니다.
+- **연결이 안 될 때:** 명령은 1 로 끝나고 `vmq_require` 는 거절합니다. 이 Mac 에 큐를 만들지 않습니다. 기다리는 `acquire` 와 `run` 은 정한 시간까지 다시 시도합니다. `vmq_keepalive` 는 큐가 있는 Mac 이 그 셸의 `vmq_require` 나 `vmq_keepalive` 를 마지막으로 받아들인 때부터 `VM_QUEUE_LEASE` 초까지 75, 그 뒤에는 다른 소유자가 대상을 받았을 수 있으므로 1 입니다.
+- **쥔 프로세스:** 차례에 `<Mac 이름>:<PID>@<시작 시각>` 으로 적습니다. 살아 있는 동안 그 Mac 의 감시 프로세스가 60초마다 알리고, 끝나면 한 번 더 알립니다. 180초 동안 알림이 없으면 살아 있다고 보지 않고, 차례는 마지막 알림에서 `VM_QUEUE_LEASE` 초 뒤에 만료됩니다. 연결만 끊긴 프로세스는 그때도 실행 중일 수 있으므로, `vmq_require` 나 `vmq_keepalive` 가 거절하면 멈춰야 합니다.
+- **소유자:** `VM_QUEUE_OWNER` 뒤에 `.<Mac 이름>` 을 붙입니다. 두 Mac 에서 같은 이름을 써도 소유자가 다릅니다.
+- **vmq-main 과 예약** 은 큐가 있는 Mac 에만 있습니다. `vmq reservations` 는 어느 Mac 에서나 예약 줄을 출력합니다.
+
+큐 형식은 1 그대로이므로 업데이트하는 동안 차례를 쥔 세션은 차례를 잃지 않습니다. 큐가 있는 Mac 의 0.6.0 이전 vmq 는 모르는 줄을 그대로 두고, 그런 차례를 마지막 활동으로 판정합니다. 알림마다 마지막 활동이 적힙니다.
+
+### Codex 와 다른 프로그램
+
+`VM_QUEUE_OWNER` 와 `CLAUDE_CODE_SESSION_ID` 가 둘 다 없으면 `CODEX_THREAD_ID` 를 소유자로 씁니다. 다른 프로그램에는 `VM_QUEUE_OWNER` 를 줍니다. Claude Code 밖에서는 `vmq` 가 PATH 에 없으므로 plugin 폴더(`vmq paths` 의 `root`)의 `bin/vmq` 를 부릅니다. Codex sandbox 는 vmq 에 필요한 것(큐 폴더 쓰기와 `ps`, 연결한 Mac 에서는 네트워크)을 막으므로 vmq 명령은 sandbox 밖에서 실행해야 합니다. vmq 는 sandbox 설정을 바꾸지 않습니다.
+
 ## mod
 
 mod 는 30초마다 `vmq status --json` · `claude agents --json --all` · `reservations.tsv` 를 읽어 차례마다 세션 이름 · 프로젝트 · 판정을 붙입니다. 큐는 바꾸지 않습니다. 두 명령의 stdout 은 `$VMQ_CACHE/status.json` 에 25초 동안 캐시해 세션들이 함께 씁니다. `vmq status` 가 큐 잠금을 약 2초 쥐기 때문입니다.
@@ -274,7 +300,7 @@ mod 는 30초마다 `vmq status --json` · `claude agents --json --all` · `rese
 | 판정 | 조건 |
 |---|---|
 | `violation` | `only` 줄의 대상을 그 프로젝트 밖 세션이 잡거나 기다림, 또는 `max` 줄의 상한을 넘음(일련번호 순으로 뒤쪽 차례) |
-| `dead` | 대상을 잡았고, 살아 있는 쥔 프로세스가 없고, 기준이 `lease` 이고, 120초 넘게 활동이 없고, 주인 세션(`session`, 없으면 `owner` 안의 UUID)이 busy 도 아니고 권한 프롬프트를 기다리는 중도 아님 |
+| `dead` | 대상을 잡았고, 살아 있는 쥔 프로세스가 없고, 기준이 `lease` 이고, 120초 넘게 활동이 없고, 주인 세션(`session`, 없으면 `owner` 안의 UUID)이 `claude agents` 에 있고 busy 도 아니고 권한 프롬프트를 기다리는 중도 아님. 세션이 목록에 없는 차례(Codex, 다른 Mac)는 판정하지 않고 lease 로 만료됩니다 |
 | `expiring` | 대상을 잡았고, 기준이 `lease` 이고, 300초 이하로 남았고, `dead` 가 아님 |
 
 mod 를 로드한 뒤 첫 읽기는 목록만 채웁니다. 그 뒤 새 판정은 toast 로 보이고, 이름이 `vmq-main` 인 세션에서는 `[vmq]` 프롬프트로 모델에도 넘깁니다. 그 프롬프트에는 mod 가 만든 값(판정 종류 · 일련번호)만 넣습니다. 설명 · 세션 이름 · 예약 근거는 다른 세션이 적은 글이라, 넣으면 `vmq force-release` 를 실행할 수 있는 `vmq-main` 에 지시로 들어가기 때문입니다.

@@ -110,6 +110,12 @@ resumable() {
     || { print -u2 -- "vmq-main: could not read the output of claude agents --json --all with jq"; return 1 }
 }
 
+# A client of another Mac's queue (vmq connect) has no queue to watch: vmq-main is on the queue Mac
+if [[ -e $data/queue-host ]]; then
+  [[ $mode == if-absent ]] && exit 0
+  print -u2 -r -- "vmq-main: this Mac uses the queue on ${$(<$data/queue-host)%%$'\t'*}. vmq-main runs there"
+  exit 1
+fi
 [[ -d $data ]] || mkdir -p "$data" || exit 1
 [[ -e $lock ]] || : >> "$lock" || exit 1
 # The kernel releases this fcntl lock when this process ends, on every exit path

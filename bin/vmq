@@ -22,17 +22,23 @@
 #                                                "status --json"
 #   vmq ended <target>                           How my last turn on that target ended (released, expired, force-released),
 #                                                when, and the other owner that took it afterwards (- for none)
-#   vmq run [-l label] <group>… -- <command…>     Waits until the turn is taken, runs the command, then releases the turn
+#   vmq run [-l label] [-k seconds] <group>… -- <command…>     Waits until the turn is taken, runs the command, then releases the turn
 #                                                if this command made it or took it over. Also releases on TERM, INT and HUP
 #                                                (after the command ends, when it was running). After KILL the turn expires
 #                                                by LEASE. The command gets the targets in VM_QUEUE_GRANTED (space-separated)
 #                                                and the run whose turn it is in VM_QUEUE_RUN: an acquire or run that the
 #                                                command starts uses the turn as it is
+#                                                With -k <seconds> before the groups the turn is refreshed for that long
+#                                                while the command runs, for a command that takes more than an hour
 #   vmq force-release <target>                   Removes the turn that holds that target (every turn, when two hold it). Only when the user says so
 #   vmq list                                     The target list (name, Mac, roles, operating system)
 #   vmq paths [--json]                           The data folder, target list, queue and cache folder in use (lib/paths.zsh),
 #                                                and the plugin folder and version of the vmq that ran; --json gives the
 #                                                host's native paths (Windows paths on Windows)
+#   vmq reservations                             Prints the reservation lines (README.md "Reservations")
+#   vmq connect [<ssh address> [--name <name>] [--bin <path>] | --off]
+#                                                Uses the queue and the target list of another Mac from now on (README.md
+#                                                "One queue for several Macs"), shows which queue is used, or ends that
 #   vmq init                                     Creates the data folder and an empty target list ($VMQ_REGISTRY) when absent
 #   vmq target add <name> <mac> <roles> <os>     Adds a target to the target list. <mac> is the SSH address of the Mac the
 #                                                target is on (any name for this Mac, such as localhost; targets with the same
@@ -40,7 +46,7 @@
 #                                                macOS, Windows, Linux or - (none, such as a build slot)
 #   vmq target remove <name>                     Removes a target no turn holds or waits for
 #   vmq peek-check '<one command line>'          Whether a read may run without a turn (exit 0 or 1)
-# Owner: VM_QUEUE_OWNER, else CLAUDE_CODE_SESSION_ID, else in a Doghoodie tab the id of the session that opened it
+# Owner: VM_QUEUE_OWNER, else CLAUDE_CODE_SESSION_ID, else CODEX_THREAD_ID, else in a Doghoodie tab the id of the session that opened it
 # (vmq_owner_doghoodie in lib/vmq.zsh). Label: -l or VM_QUEUE_LABEL.
 # Pinning a turn: with VM_QUEUE_TICKET=<key> (as vmq ticket printed it), mine and release (and vmq_require, vmq_keepalive,
 # vmq_chain_of and vmq_chain_mark in lib/vmq.zsh) act only when that key is my current turn; otherwise they do nothing, write the
@@ -55,8 +61,10 @@ vmq_installed "${0:A:h:h}" && [[ -x $REPLY/bin/vmq ]] && VMQ_INSTALLED=1 exec "$
 VMQ_INSTALLED=1
 cmd=${1:-status}; (( $# )) && shift
 # init and target work before a target list exists
-[[ $cmd == (init|target|paths) ]] && VMQ_REGISTRY_OPTIONAL=1
+[[ $cmd == (init|target|paths|connect|protocol) ]] && VMQ_REGISTRY_OPTIONAL=1
+VMQ_NO_REGISTRY=1
 source "${0:A:h:h}/lib/vmq.zsh"
+[[ $cmd == connect ]] || vmq_serving_check || exit 1
 
 # This script's path. Inside a function $0 is the function name (zsh FUNCTION_ARGZERO), so it is taken here
 self=${0:A}
@@ -66,10 +74,10 @@ usage() { sed -n '2,/^[^#]/{/^#/p;}' "$self"; exit 2 }
 # Only mine and release read VM_QUEUE_TICKET (vmq_sync and vmq_ticket_ok in lib/vmq.zsh). Other commands unset it: so the
 # vmq_sync called by register and hold in acquire and run does not refuse on it, so run's own release (run_release, vmq release)
 # is not refused by an inherited value and the command does not inherit it, and so ticket reads the key afresh.
-[[ $cmd == (mine|release) ]] || unset VM_QUEUE_TICKET
+[[ $cmd == (mine|release) || -n ${VMQ_REMOTE:-} ]] || unset VM_QUEUE_TICKET
 
-# Options: -w seconds and -l label. The rest stays in reply.
-wait_s=90 label=${VM_QUEUE_LABEL:-}
+# Options: -w seconds, -l label and -k seconds (run). The rest stays in reply.
+wait_s=90 label=${VM_QUEUE_LABEL:-} keep_s=0
 # This script's `<PID>@<start>` (register sets it)
 self_id=
 parse() {
@@ -78,6 +86,7 @@ parse() {
     case $1 in
     -w) wait_s=${2:?seconds}; shift 2 ;;
     -l) label=${2:?label}; shift 2 ;;
+    -k) keep_s=${2:?seconds}; shift 2 ;;
     --) reply+=("$@"); break ;;
     *) reply+=("$1"); shift ;;
     esac
@@ -146,6 +155,7 @@ status_json() {
     vmq_get $f active; a=$REPLY; [[ $a == <-> ]] || a=0
     fields+=("\"created\":$c" "\"active\":$a")
     vmq_get $f procs; json_arr ${=REPLY}; fields+=("\"procs\":$REPLY")
+    vmq_get $f host; json_opt "$REPLY"; fields+=("\"host\":$REPLY")
     json_arr ${=Q_exp[3]}; fields+=("\"alive\":$REPLY")
     fields+=("\"expiry\":{\"basis\":\"${Q_exp[1]}\",\"seconds\":${Q_exp[2]},\"since\":${Q_exp[4]}}")
     # The version of the vmq that last wrote this turn (null: a vmq before 0.5.0, which writes no vmq line)
@@ -169,6 +179,13 @@ covers() {
     [[ -n $hit ]] || return 1
     used+=(${(s:+:)hit})
   done
+}
+
+# Writes a client's process into a turn file just written: remote_lines <file>. Nothing for a command of this Mac.
+remote_lines() {
+  [[ -n ${VMQ_REMOTE:-} ]] || return 0
+  vmq_remote_line $1
+  vmq_rewrite $1 remote="$REPLY" host=$VMQ_REMOTE
 }
 
 # Creates or changes a turn: register <owner> <group>… → 0 when this command made the request its own (created it, changed it
@@ -203,7 +220,8 @@ register() {
     rc=3 k=$REPLY
     # vmq_sync read this shell's start with the queue. Empty only when ps did not list this shell: then no maker is written and
     # no other command is refused for this one
-    vmq_turn_proc_id $$ && self_id=$REPLY || self_id=
+    # A client's acquire or run is the process on the client
+    vmq_remote_me || vmq_turn_proc_id $$ && self_id=$REPLY || self_id=
     vmq_chain_ended "$k"
     case $? in 0) return 4 ;; 2) return 5 ;; esac
     # The maker of this owner's turn: none, started (it started this command), running (another command) or ended
@@ -213,7 +231,7 @@ register() {
       elif [[ $m == ${VM_QUEUE_RUN:-} ]]; then w=started
       elif [[ $m == $self_id ]]; then w=ended
       else
-        vmq_turn_procs_alive "$m"
+        vmq_line_alive ${Q_file[$k]} "$m"
         case $? in 0) w=running ;; 1) w=ended ;; *) return 5 ;; esac
       fi
     fi
@@ -226,7 +244,7 @@ register() {
         print -u2 -r -- "vmq: this owner already holds ${Q_held[$k]}. To get $need, vmq release and acquire them together"
         rc=1
       elif [[ $w == ended ]]; then
-        for vm in ${=Q_vms[$k]}; do vmq_rewrite "$VMQ_DIR/$vm/$k" maker=$self_id; done
+        for vm in ${=Q_vms[$k]}; do vmq_rewrite "$VMQ_DIR/$vm/$k" maker=$self_id; remote_lines "$VMQ_DIR/$vm/$k"; done
         rc=0
       fi
     elif [[ -n $k ]]; then
@@ -239,6 +257,7 @@ register() {
           if (( ${all[(Ie)$vm]} )); then
             [[ -d $VMQ_DIR/$vm ]] || mkdir -p "$VMQ_DIR/$vm"
             vmq_write $f $owner "$s" "$label" "$c" "$need" "" "" "" "" "$self_id"
+            remote_lines $f
           elif (( ${+Q_text[$f]} )); then
             drop+=($f)
           fi
@@ -260,6 +279,7 @@ register() {
       for vm in $all; do
         [[ -d $VMQ_DIR/$vm ]] || mkdir -p "$VMQ_DIR/$vm"
         vmq_write "$VMQ_DIR/$vm/${(l:10::0:)seq}-$owner" $owner "${CLAUDE_CODE_SESSION_ID:-}" "$label" $EPOCHSECONDS "$need" "" "" "" "" "$self_id"
+        remote_lines "$VMQ_DIR/$vm/${(l:10::0:)seq}-$owner"
       done
       vmq_log "registered $owner $need${label:+ ($label)}"
       rc=0
@@ -296,7 +316,7 @@ register_wait() {
 # With drop (acquire), the maker line is removed under the same lock that finds the turn taken, when this command is the maker:
 # acquire hands the turn to its caller, so the owner's later commands use it as it is (register) and the caller releases it.
 hold() {
-  local owner=$1 deadline=$2 drop=${3:-} got=0 lost=0 start=$EPOCHSECONDS told=0 k vm rc
+  local owner=$1 deadline=$2 drop=${3:-} got=0 lost=0 start=$EPOCHSECONDS told=0 k vm rc r
   while true; do
     # A run that waits with no deadline says once where it waits (acquire says so when the deadline passes)
     if (( deadline == 0 && ! told && EPOCHSECONDS > start )); then waiting_line $owner >&2; told=1; fi
@@ -313,7 +333,9 @@ hold() {
       elif [[ -n ${Q_held[$k]} ]]; then
         got=1
         if [[ -n $drop && -n $self_id ]] && vmq_get ${Q_file[$k]} maker && [[ $REPLY == $self_id ]]; then
-          for vm in ${=Q_vms[$k]}; do vmq_rewrite "$VMQ_DIR/$vm/$k" maker=; done
+          # A client's acquire ends here too, so its process leaves the remote line
+          vmq_remote_line ${Q_file[$k]} ended; r=$REPLY
+          for vm in ${=Q_vms[$k]}; do vmq_rewrite "$VMQ_DIR/$vm/$k" maker= remote="$r"; done
         fi
         REPLY=${Q_held[$k]}
       fi
@@ -343,7 +365,118 @@ waiting_line() {
   print -r -- "acquire keeps waiting when run again with the same command. The holder's turn is removed ${VMQ_LEASE} s after its last activity (not before ${VMQ_HOLD_MAX} s after its last control command or refresh while the process holding it is alive)"
 }
 
+# With run -k: refreshes the turn every VMQ_KEEPALIVE seconds while the command runs, for keep_s seconds: keep_start, keep_stop.
+# Without it a run's turn goes VMQ_LEASE seconds after VMQ_HOLD_MAX, for a command that never calls vmq_require. The refreshing
+# subshell has this script's $$, so vmq_keepalive finds the process written in the turn, and it returns 1 once this script ended.
+keep_pid=
+keep_start() {
+  (( keep_s > 0 )) || return 0
+  (
+    trap - HUP INT TERM
+    until=$(( EPOCHSECONDS + keep_s ))
+    while (( EPOCHSECONDS < until )); do
+      next=$(( EPOCHSECONDS + VMQ_KEEPALIVE ))
+      while (( EPOCHSECONDS < next )); do zselect -t 100; kill -0 $$ 2>/dev/null || exit 0; done
+      vmq_keepalive || (( $? == 75 )) || exit 1
+    done
+  ) </dev/null >/dev/null &
+  keep_pid=$!
+}
+keep_stop() { [[ -n $keep_pid ]] && { kill $keep_pid; wait $keep_pid; keep_pid= } 2>/dev/null; true }
+
+# run on a client: the turn is on the queue Mac and the command runs here. As run below, with the queue steps forwarded.
+client_run() {
+  local rc
+  mine=0 granted=
+  # While waiting, the request is this command's once a round answered 75 (VMQ_WAITED): a turn the caller holds is given at once
+  run_release() { keep_stop; (( mine || VMQ_WAITED )) && vmq_client_release ${=granted} >/dev/null; true }
+  trap 'run_release; exit 129' HUP
+  trap 'run_release; exit 130' INT
+  trap 'run_release; exit 143' TERM
+  [[ -n $label ]] && specs=(-l "$label" $specs)
+  VMQ_REMOTE_RUN=1 vmq_client_acquire 0 $specs || { rc=$?; run_release; return $rc }
+  mine=${REPLY%% *} granted=${REPLY#* } VMQ_WAITED=0
+  vmq_client_proc && run_id=$REPLY || { run_release; return 1 }
+  vmq_client_require ${=granted} || { print -u2 "vmq: the command was not started because this process could not be written into the turn (the reason is above)"; run_release; return 1 }
+  (( mine )) && run_id="$VMQ_CLIENT:$run_id" || run_id=${VM_QUEUE_RUN:-}
+  keep_start
+  VM_QUEUE_RUN=$run_id VM_QUEUE_GRANTED=$granted "${cmdline[@]}"; rc=$?
+  run_release
+  return $rc
+}
+
+# On a client these commands run on the queue Mac. acquire, run and release have their own forms; peek-check, paths and connect
+# are about this Mac.
+if [[ -n $VMQ_QUEUE_HOST ]]; then
+  case $cmd in
+  acquire)
+    parse "$@"
+    (( ${#reply} )) || usage
+    vmq_owner_name || exit 1
+    deadline=0; (( wait_s > 0 )) && deadline=$(( EPOCHSECONDS + wait_s ))
+    [[ -n $label ]] && reply=(-l "$label" $reply)
+    vmq_client_acquire $deadline $reply; rc=$?
+    [[ -n $REPLY ]] && (( rc == 0 || rc == 75 )) && print -r -- "$REPLY"
+    exit $rc ;;
+  release) vmq_owner_name || exit 1; vmq_client_release "$@"; exit ;;
+  watch) vmq_client_watcher ${1:?process}; exit ;;
+  init) print -r -- "this Mac uses the queue on $VMQ_QUEUE_HOST (vmq connect)"; exit 0 ;;
+  mine|ticket|status|ended|force-release|list|target|reservations)
+    vmq_forward $cmd "$@"; rc=$?
+    (( rc == 255 )) && rc=1
+    exit $rc ;;
+  esac
+fi
+
 case $cmd in
+connect)
+  # Makes this Mac a client of the queue on another Mac, shows it, or ends it (README.md "One queue for several Macs")
+  host= name=${${HOST%%.*}//[^A-Za-z0-9_-]/-} bin=
+  while (( $# )); do
+    case $1 in
+    --off)
+      [[ -e $VMQ_QUEUE_HOST_FILE ]] || { print -r -- "not connected"; exit 0 }
+      rm -f -- $VMQ_QUEUE_HOST_FILE || exit 1
+      print -r -- "disconnected: this Mac has its own target list and queue again ($VMQ_DATA)"; exit 0 ;;
+    --name) name=${2:?name}; shift 2 ;;
+    --bin) bin=${2:?path}; shift 2 ;;
+    -*) usage ;;
+    *) host=$1; shift ;;
+    esac
+  done
+  if [[ -z $host ]]; then
+    [[ -n $VMQ_QUEUE_HOST ]] && print -r -- "queue on $VMQ_QUEUE_HOST, this Mac is $VMQ_CLIENT" || print -r -- "not connected: the queue is on this Mac"
+    exit 0
+  fi
+  [[ $host =~ '^[A-Za-z0-9._:@][A-Za-z0-9._:@-]*$' && $name =~ '^[A-Za-z0-9._-]+$' ]] && vmq_one_line "$bin" || { print -u2 -r -- "vmq: not an ssh address, a name or a path: $host $name $bin"; exit 1 }
+  [[ -z ${VM_QUEUE_DIR:-} ]] || { print -u2 "vmq: VM_QUEUE_DIR is set, so vmq would not use the other Mac's queue. Unset it first"; exit 1 }
+  # With a list of its own this Mac has turns or tools that expect its queue: two queues for one target is what this prevents
+  if [[ -r $VMQ_REGISTRY ]] && grep -qE '^[^#[:space:]]' $VMQ_REGISTRY; then
+    print -u2 -r -- "vmq: this Mac has its own targets ($VMQ_REGISTRY). Add them on $host, then vmq target remove each here, and connect again"; exit 1
+  fi
+  VMQ_QUEUE_HOST=$host VMQ_CLIENT=$name VMQ_QUEUE_BIN=$bin
+  vmq_client_probe || { print -u2 -r -- "vmq: not connected. $host must accept ssh from this Mac without a prompt and have a vmq that serves other Macs"; exit 1 }
+  mkdir -p -- $VMQ_DATA && print -r -- "$host"$'\t'"$name"${bin:+$'\t'"$bin"} >| $VMQ_QUEUE_HOST_FILE || exit 1
+  print -r -- "connected: this Mac ($name) uses the queue on $host (vmq $REPLY)"
+  ;;
+protocol|require|keepalive|beat|chain-mark|chain-of|remote-procs|log)
+  # For a client's vmq (lib/remote.zsh), not for people
+  [[ -n ${VMQ_REMOTE:-} ]] || usage
+  case $cmd in
+  protocol) print -r -- "$VMQ_PROTO $VMQ_VERSION" ;;
+  require) vmq_remote_me || exit 1; vmq_require "$@" || exit 1; vmq_owner_name; vmq_key $REPLY; print -r -- $REPLY ;;
+  keepalive) vmq_keepalive ;;
+  beat) vmq_beat "$@" ;;
+  chain-mark) vmq_remote_me || exit 1; vmq_chain_mark - "$@" || exit 1; vmq_owner_name; vmq_key $REPLY; print -r -- $REPLY ;;
+  chain-of) vmq_chain_of "$@" ;;
+  remote-procs) vmq_remote_procs ;;
+  log) vmq_log "$@" ;;
+  esac
+  ;;
+reservations)
+  # The reservation lines (README.md "Reservations"), so a session on another Mac can read them too
+  [[ ! -e $VMQ_DATA/reservations.tsv ]] || cat -- "$VMQ_DATA/reservations.tsv"
+  ;;
 peek-check)
   # Only judges whether a read may run without a turn (lib/peek.zsh)
   source "${0:A:h:h}/lib/peek.zsh"
@@ -355,9 +488,10 @@ paths)
   if [[ ${1:-} == --json ]]; then
     native() { if [[ $OSTYPE == (cygwin|msys)* ]]; then cygpath -w -- "$1"; else print -r -- "$1"; fi }
     jq -n --arg data "$(native $VMQ_DATA)" --arg registry "$(native $VMQ_REGISTRY)" --arg queue "$(native $VMQ_DIR)" --arg hosts "$(native $VMQ_HOSTS_FILE)" --arg cache "$(native $VMQ_CACHE)" \
-      --arg root "$(native $VMQ_ROOT)" --arg version "$VMQ_VERSION" \
-      '{data: $data, registry: $registry, queue: $queue, hosts: $hosts, cache: $cache, root: $root, version: $version}'
+      --arg root "$(native $VMQ_ROOT)" --arg version "$VMQ_VERSION" --arg queueHost "$VMQ_QUEUE_HOST" \
+      '{data: $data, registry: $registry, queue: $queue, hosts: $hosts, cache: $cache, root: $root, version: $version, queueHost: $queueHost}'
   else
+    [[ -n $VMQ_QUEUE_HOST ]] && print -r -- "queue-host	$VMQ_QUEUE_HOST (this Mac is $VMQ_CLIENT)"
     print -l -r -- "data	$VMQ_DATA" "registry	$VMQ_REGISTRY" "queue	$VMQ_DIR" "hosts	$VMQ_HOSTS_FILE" "cache	$VMQ_CACHE" "root	$VMQ_ROOT" "version	$VMQ_VERSION"
   fi
   ;;
@@ -375,6 +509,12 @@ acquire)
   register_wait $owner $deadline $groups; rc=$?
   (( rc == 1 )) && exit 1
   (( rc == 75 )) && exit 75
+  # A client's run keeps its maker and reads "<1 when the turn is its own, else 0> <target>…"
+  if [[ -n ${VMQ_REMOTE_RUN:-} ]]; then
+    mine=$(( rc == 0 ))
+    hold $owner $deadline && { print -r -- "$mine $REPLY"; exit 0 }
+    exit $?
+  fi
   hold $owner $deadline drop; rc=$?
   case $rc in
   0) print -r -- "held: ${REPLY// /, } (owner $owner). vmq release when done" ;;
@@ -469,6 +609,7 @@ status)
       vmq_get $f label; l=$REPLY
       vmq_get $f created; c=$REPLY; [[ $c == <-> ]] || c=$EPOCHSECONDS
       old_writer $f; mark=$REPLY
+      vmq_get $f host && mark+=", from $REPLY"
       [[ $o == $me ]] && mark+=" ← this session"
       # Expiry is judged per turn (the same vmq_key_expiry as vmq_purge), so every target line of a turn shows the same expiry
       vmq_key_expiry $hk ${=Q_vms[$hk]}
@@ -502,8 +643,13 @@ run)
     (( seen )) && cmdline+=("$a") || specs+=("$a")
   done
   (( ${#specs} && ${#cmdline} )) || usage
-  expand_groups $specs || exit 1
+  [[ $keep_s == <-> ]] || { print -u2 -r -- "vmq: -k takes seconds: $keep_s"; exit 2 }
+  [[ -n $VMQ_QUEUE_HOST ]] || expand_groups $specs || exit 1
   vmq_owner_name || exit 1; owner=$REPLY
+  if [[ -n $VMQ_QUEUE_HOST ]]; then
+    client_run
+    exit
+  fi
   register_wait $owner 0 $groups; rc=$?
   (( rc == 1 )) && exit 1
   mine=$(( rc == 0 ))
@@ -530,7 +676,9 @@ run)
   ok=0
   { vmq_sync $owner && vmq_attach $REPLY $$ && ok=1 } always { vmq_unlock }
   (( ok )) || { print -u2 "vmq: the command was not started because this process could not be written into the turn (the reason is above). The turn was released"; run_release; exit 1 }
+  keep_start
   VM_QUEUE_RUN=$run_id VM_QUEUE_GRANTED=$granted "${cmdline[@]}"; rc=$?
+  keep_stop
   run_release
   exit $rc
   ;;

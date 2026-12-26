@@ -49,7 +49,8 @@ A `[vmq]` prompt holds only one line `seq <sequence> <violation | dead | expirin
 | Verdict | Handling |
 |---|---|
 | `violation` | SendMessage to the main session of the project that made the turn. Do not send the same violation twice |
-| `dead` | Compare the holding process (`PID@start time`) that `vmq status --json` lists with the output of `LC_ALL=C TZ=UTC ps -o lstart= -p <pid>`. Only when the process is gone or its start time differs, run `vmq force-release <target>`, and send the `vmq status` lines from before and after to that project's main session |
+| `dead` | Compare the holding process (`PID@start time`) that `vmq status --json` lists with the output of `LC_ALL=C TZ=UTC ps -o lstart= -p <pid>`. Only when the turn has no `host` and the process is gone or its start time differs, run `vmq force-release <target>`, and send the `vmq status` lines from before and after to that project's main session |
+| (a turn with `host`) | It is used from another Mac, so its processes (`<Mac name>:<PID>@<start time>`) are not in this Mac's `ps`. That they are missing there does not show they ended: do not force-release it for that reason. It expires by the lease |
 | `expiring` | The turn holding targets has 300 s or less before its lease expires (`VMQ_LEASE` seconds after its last activity). Check `expiry` in `vmq status --json` and tell the project's main session the targets and seconds left, adding that the turn is removed unless a control command or `vmq_keepalive` refreshes it. Do not extend or release it |
 | Ended reservation line | Remove that line from `reservations.tsv` |
 

@@ -24,8 +24,8 @@ const EMPTY: Snapshot = { at: 0, targets: 0, rows: [], ended: [], badLines: 0, f
 // When the fields of Snapshot change, change shape. Values a former version stored stay across a reload.
 const snapshot = atom({ plugin: 'vmq', key: 'snapshot' } as const, EMPTY, { shape: 'snapshot-5' })
 // Empty strings until the first read of `vmq paths --json` in this session.
-const NO_PATHS: DataPaths = { rules: '', cache: '', mainFailed: '' }
-const dataPaths = atom({ plugin: 'vmq', key: 'paths' } as const, NO_PATHS, { shape: 'paths-2' })
+const NO_PATHS: DataPaths = { rules: '', cache: '', mainFailed: '', queueHost: '' }
+const dataPaths = atom({ plugin: 'vmq', key: 'paths' } as const, NO_PATHS, { shape: 'paths-3' })
 const shell = atom({ plugin: 'vmq', key: 'shell' } as const, { isKnown: false, argv: [] } as Shell, { shape: 'shell-1' })
 // Asks the model to install what vmq needs (/vmq-setup, and the status line while something is missing).
 const SETUP_PROMPT = 'Set up vmq on this host: follow the Setup section of the skill vmq:queue (run vmq-setup --check, then vmq-setup), and tell me what it installed or what I must do.'
@@ -103,8 +103,8 @@ const run = async ($: EngineInterface, argv: string[], timeoutMs = RUN_MS): Prom
 const dataPathsOf = async ($: EngineInterface): Promise<DataPaths> => {
   const known = await read($, dataPaths)
   if (known.cache != '') return known
-  const out = JSON.parse(await run($, await scriptArgv($, filesOf($).vmq, ['paths', '--json']))) as { data: string; cache: string }
-  const found = { rules: `${out.data}/reservations.tsv`, cache: `${out.cache}/status.json`, mainFailed: `${out.cache}/vmq-main-failed.txt` }
+  const out = JSON.parse(await run($, await scriptArgv($, filesOf($).vmq, ['paths', '--json']))) as { data: string; cache: string; queueHost?: string }
+  const found = { rules: `${out.data}/reservations.tsv`, cache: `${out.cache}/status.json`, mainFailed: `${out.cache}/vmq-main-failed.txt`, queueHost: out.queueHost ?? '' }
   await update($, dataPaths, () => found)
   return found
 }
@@ -216,6 +216,8 @@ const poll = async ($: EngineInterface, polling: Polling) => {
 // starting together open one. A session with nothing drawing it (`-p`, the SDK) does not open one.
 const startMain = async ($: EngineInterface) => {
   if ((await $.session.surfaces()).length == 0) return
+  // On a Mac that uses the queue of another one, vmq-main is there
+  if ((await dataPathsOf($)).queueHost != '') return
   const raw = await readRaw($)
   // No vmq-main before any target is listed: there is nothing to watch yet
   if ((JSON.parse(raw.status) as { targets: unknown[] }).targets.length == 0) return

@@ -122,11 +122,11 @@ The CLI and library read these. For the mod, which runs `bin/vmq` from inside Cl
 | `VMQ_CACHE` | macOS `~/Library/Caches/vmq`, Linux `$XDG_CACHE_HOME/vmq` (`~/.cache/vmq`) | The mod's shared read cache |
 | `VMQ_REGISTRY` | `$VMQ_DATA/resources.tsv` | Target list |
 | `VMQ_HOSTS_FILE` | `$VMQ_DATA/hosts.tsv` | More SSH addresses per Mac |
-| `VM_QUEUE_DIR` | `$VMQ_DATA/queue` | The queue. Keep it on a local disk: the lock is an fcntl file lock (`zsystem flock`), which vmq does not rely on over SMB or other network disks. Do not share one queue between Macs: a turn's holding process is looked up on the Mac that runs the command |
+| `VM_QUEUE_DIR` | `$VMQ_DATA/queue` | The queue. Keep it on a local disk: the lock is an fcntl file lock (`zsystem flock`), which vmq does not rely on over SMB or other network disks. Do not share the folder between Macs: a turn's holding process is looked up on the Mac that runs the command. Use `vmq connect` ("One queue for several Macs"). With this variable set, `vmq connect` has no effect |
 | `VM_QUEUE_LEASE` | 1200 | Seconds a turn lives after its last activity |
 | `VM_QUEUE_HOLD_MAX` | 3600 | Seconds a turn lives after its last control command while its holding process is alive |
 | `VM_QUEUE_STARVE` | 1800 | Seconds after which a waiting turn reserves free targets among its candidates |
-| `VM_QUEUE_OWNER` | `CLAUDE_CODE_SESSION_ID` | Owner name (letters, digits, `. _ -`). Give a subagent that drives a target on its own its own owner |
+| `VM_QUEUE_OWNER` | `CLAUDE_CODE_SESSION_ID`, else `CODEX_THREAD_ID` | Owner name (letters, digits, `. _ -`). Give a subagent that drives a target on its own its own owner |
 | `VM_QUEUE_LABEL` | none | Label of a turn, same as `-l` |
 | `VM_QUEUE_TICKET` | none | Pins `vmq_require`, `vmq release` and the others to one turn key (`vmq ticket`) |
 | `VM_QUEUE_INTERNAL` | none | `1` skips the check, for a tool that runs itself again on another Mac |
@@ -140,12 +140,13 @@ The CLI and library read these. For the mod, which runs `bin/vmq` from inside Cl
 |---|---|
 | `vmq acquire [-w s] [-l label] <group>…` | Takes a turn, one candidate per group. Waits 90 s by default; exit 75 means still waiting (run it again) |
 | `vmq release [<target>…]` | Releases my turn, or only those targets |
-| `vmq run [-l label] <group>… -- <command…>` | Takes a turn, runs the command with `VM_QUEUE_GRANTED` and `VM_QUEUE_RUN`, releases the turn it made or took over (also on TERM, INT, HUP) |
+| `vmq run [-l label] [-k seconds] <group>… -- <command…>` | Takes a turn, runs the command with `VM_QUEUE_GRANTED` and `VM_QUEUE_RUN`, releases the turn it made or took over (also on TERM, INT, HUP). `-k` refreshes the turn for that many seconds while the command runs, for a command longer than `VM_QUEUE_HOLD_MAX` |
 | `vmq status [--json] [<target>…]` | Holder and waiting owners per target |
 | `vmq mine` · `vmq ticket` | The targets I hold · my turn key |
 | `vmq ended <target>` | How my last turn on it ended: `released`, `expired` or `force-released`, the time, and who took it next |
 | `vmq force-release <target>` | Removes the turn that holds it (every turn, when two hold it: see "Turn file values"). Only when the user says so, or `vmq-main` for a turn whose process is gone |
 | `vmq list` · `vmq init` · `vmq target add` · `vmq target remove` | The target list ("Targets") |
+| `vmq connect` · `vmq reservations` | Uses the queue of another Mac ("One queue for several Macs") · prints the reservation lines |
 | `vmq paths [--json]` | Where this host keeps the data folder, target list, queue and cache, and the folder (`root`) and version of the vmq that ran |
 | `vmq peek-check '<command line>'` | Whether a read may run without a turn |
 | `/vmq` · `/vmq-main` | Opens the pane · opens the `vmq-main` session |
@@ -242,7 +243,7 @@ A script reads these variables and does not set them. The variables it may set a
 | `now` · `lease` · `holdMax` · `starve` | Time of the judgement (epoch seconds) and the limits in seconds |
 | `owner` | The caller's owner, or `null` |
 | `targets[]` | Per target: `name`, `host`, `roles[]`, `os` (`null` for `-`), `holder` (key or `null`), `assigned`, `reserved`, `waiting[]` |
-| `requests[]` | Per turn with a file on the given targets: `key` (`<sequence>-<owner>`), `seq`, `owner`, `session` (the `CLAUDE_CODE_SESSION_ID` of the shell that registered the turn, `null` outside Claude Code), `isMine`, `label`, `need[]`, `targets[]`, `held[]`, `assigned[]`, `created`, `active`, `procs[]`, `alive[]`, `expiry`, `vmq` (the version of the vmq that last wrote the turn, `null` before 0.5.0) |
+| `requests[]` | Per turn with a file on the given targets: `key` (`<sequence>-<owner>`), `seq`, `owner`, `session` (the `CLAUDE_CODE_SESSION_ID` of the shell that registered the turn, `null` outside Claude Code), `isMine`, `label`, `need[]`, `targets[]`, `held[]`, `assigned[]`, `created`, `active`, `procs[]`, `alive[]`, `expiry`, `host` (the Mac the turn is used from, `null` for the queue's own), `vmq` (the version of the vmq that last wrote the turn, `null` before 0.5.0) |
 | `expiry` | `basis` `holdMax` (a holding process is alive; expires `holdMax` seconds after `active`) or `lease` (expires `lease` seconds after the last activity); `seconds` left; `since` seconds since that start |
 
 ## Reservations
@@ -260,6 +261,31 @@ A script reads these variables and does not set them. The variables it may set a
 
 A turn registered outside Claude Code (no `CLAUDE_CODE_SESSION_ID`, such as `VM_QUEUE_OWNER=build-1` in a cron job) has no session, so it has no project and is not judged. A turn registered with `VM_QUEUE_OWNER` inside a Claude Code session belongs to that session through `session`.
 
+## One queue for several Macs
+
+Sessions on two Macs that drive the same targets must use one queue. With a queue on each Mac, both would give the same target at once. Keep the target list and the queue on one Mac (the queue Mac), and connect the others to it. On another Mac:
+
+```sh
+vmq connect 10.10.10.2 --name mini   # the queue Mac's ssh address, and a name for this Mac
+vmq connect                          # shows which queue this Mac uses
+vmq connect --off                    # back to a queue of its own
+```
+
+After that, `vmq` and `vmq_require`, `vmq_keepalive`, `vmq_chain_mark`, `vmq_chain_of` and `vmq_log` on that Mac run on the queue Mac over ssh, and `vmq run` runs its command here with the turn there. Scripts need no change. A command takes 0.2 to 0.5 s longer (measured on 2026-12-25 between two Macs).
+
+- **Needs:** ssh from that Mac to the queue Mac without a prompt, and vmq 0.6.0 or later on both. `--bin <path>` names `bin/vmq` on the queue Mac when it is not the installed plugin. `vmq connect` refuses when the Mac has targets of its own.
+- **Addresses:** the second column of the target list is used from every connected Mac, so write an address that works from each of them, not `localhost`.
+- **No connection:** commands exit 1 and `vmq_require` refuses. No queue is made on this Mac. A waiting `acquire` or `run` tries again until its deadline. `vmq_keepalive` returns 75 until `VM_QUEUE_LEASE` seconds have passed since the queue Mac last accepted a `vmq_require` or `vmq_keepalive` from that shell, then 1, because another owner may have the target by then.
+- **Holding process:** it is written into the turn as `<Mac name>:<PID>@<start time>`. While it lives, a watcher on its Mac reports it every 60 s, and once more when it ends. After 180 s without a report it no longer counts as alive, and the turn expires `VM_QUEUE_LEASE` seconds after the last one. A process that was only cut off may still run then: it must stop when `vmq_require` or `vmq_keepalive` refuses.
+- **Owner:** `VM_QUEUE_OWNER` gets `.<Mac name>` added, so the same name on two Macs is two owners.
+- **vmq-main and reservations** stay on the queue Mac. `vmq reservations` prints the reservation lines on any Mac.
+
+Between two vmq versions the queue format stays 1, so sessions that hold a turn during the update keep it. A vmq before 0.6.0 on the queue Mac keeps the lines it does not know and judges such a turn by its last activity, which every report writes.
+
+### Codex and other programs
+
+vmq takes `CODEX_THREAD_ID` as the owner when neither `VM_QUEUE_OWNER` nor `CLAUDE_CODE_SESSION_ID` is set. For other programs, set `VM_QUEUE_OWNER`. Outside Claude Code `vmq` is not on PATH: call the plugin folder's `bin/vmq` (`root` in `vmq paths`). The Codex sandbox refuses what vmq needs (writing the queue folder and `ps`, or the network on a connected Mac), so vmq commands must run outside it. vmq does not change the sandbox.
+
 ## The mod
 
 Every 30 s the mod reads `vmq status --json`, `claude agents --json --all` and `reservations.tsv`, and adds the session name, project and verdicts to each turn. It does not change the queue. The two commands' stdout is cached in `$VMQ_CACHE/status.json` for 25 s and shared by sessions, because `vmq status` holds the queue lock for about 2 s.
@@ -274,7 +300,7 @@ Every 30 s the mod reads `vmq status --json`, `claude agents --json --all` and `
 | Verdict | When |
 |---|---|
 | `violation` | An `only` line's targets held or waited for by a session outside its project, or a `max` line's limit passed (later turns in sequence order) |
-| `dead` | Holds targets, no live holding process, basis `lease`, idle over 120 s, and the owning session (`session`, else the UUID in `owner`) is neither busy nor waiting at a permission prompt |
+| `dead` | Holds targets, no live holding process, basis `lease`, idle over 120 s, and the owning session (`session`, else the UUID in `owner`) is listed by `claude agents` and is neither busy nor waiting at a permission prompt. A turn whose session is not listed (Codex, another Mac) is not judged and expires by the lease |
 | `expiring` | Holds targets, basis `lease`, 300 s or less left, not `dead` |
 
 The first read after the mod loads only fills the list. After that, new verdicts show a toast, and in the session named `vmq-main` they are also sent to the model as a `[vmq]` prompt. That prompt holds only values the mod makes (verdict kind, sequence number): labels, session names and reservation reasons are written by other sessions and would otherwise reach `vmq-main`, which may run `vmq force-release`, as instructions.

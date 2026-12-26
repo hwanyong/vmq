@@ -395,6 +395,8 @@ client_run() {
   trap 'run_release; exit 143' TERM
   [[ -n $label ]] && specs=(-l "$label" $specs)
   VMQ_REMOTE_RUN=1 vmq_client_acquire 0 $specs || { rc=$?; run_release; return $rc }
+  # The answer comes from another Mac: it is used in (( )) below, which would run a $(…) in it
+  [[ $REPLY =~ '^[01]( [A-Za-z0-9._-]+)+$' ]] || { print -u2 -r -- "vmq: unexpected answer from the queue Mac: ${(q+)REPLY}"; run_release; return 1 }
   mine=${REPLY%% *} granted=${REPLY#* } VMQ_WAITED=0
   vmq_client_proc && run_id=$REPLY || { run_release; return 1 }
   vmq_client_require ${=granted} || { print -u2 "vmq: the command was not started because this process could not be written into the turn (the reason is above)"; run_release; return 1 }
@@ -448,7 +450,7 @@ connect)
     [[ -n $VMQ_QUEUE_HOST ]] && print -r -- "queue on $VMQ_QUEUE_HOST, this Mac is $VMQ_CLIENT" || print -r -- "not connected: the queue is on this Mac"
     exit 0
   fi
-  [[ $host =~ '^[A-Za-z0-9._:@][A-Za-z0-9._:@-]*$' && $name =~ '^[A-Za-z0-9._-]+$' ]] && vmq_one_line "$bin" || { print -u2 -r -- "vmq: not an ssh address, a name or a path: $host $name $bin"; exit 1 }
+  vmq_address_check $host && [[ $name =~ '^[A-Za-z0-9._-]+$' ]] && vmq_one_line "$bin" || { print -u2 -r -- "vmq: not an ssh address, a name or a path: $host $name $bin"; exit 1 }
   [[ -z ${VM_QUEUE_DIR:-} ]] || { print -u2 "vmq: VM_QUEUE_DIR is set, so vmq would not use the other Mac's queue. Unset it first"; exit 1 }
   # With a list of its own this Mac has turns or tools that expect its queue: two queues for one target is what this prevents
   if [[ -r $VMQ_REGISTRY ]] && grep -qE '^[^#[:space:]]' $VMQ_REGISTRY; then
@@ -750,7 +752,7 @@ target)
     name=$1 mac=$2 roles=$3 os=$4
     # The name goes into turn file paths and the mac into ssh; roles and os are matched as words
     vmq_target_name_check $name || { print -u2 -r -- "vmq: $VMQ_NAME_WHY: $name"; exit 1 }
-    [[ $mac =~ '^[A-Za-z0-9._:@-]+$' ]] || { print -u2 -r -- "vmq: the Mac address takes only letters, digits and . _ : @ -: $mac"; exit 1 }
+    vmq_address_check $mac || { print -u2 -r -- "vmq: the Mac address takes only letters, digits and . _ : @ -, and does not start with -: $mac"; exit 1 }
     [[ $roles == - || $roles =~ '^[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*$' ]] || { print -u2 -r -- "vmq: roles are words joined with , (or -): $roles"; exit 1 }
     [[ $os == (macOS|Windows|Linux|-) ]] || { print -u2 -r -- "vmq: the operating system is macOS, Windows, Linux or -: $os"; exit 1 }
     [[ $roles == - ]] && roles=

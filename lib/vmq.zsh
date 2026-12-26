@@ -119,6 +119,10 @@ vmq_target_name_check() {
   return 0
 }
 
+# Whether a value can be an ssh destination: vmq_address_check <address>. ssh would take one starting with - as an option, such as
+# -oProxyCommand=<command>.
+vmq_address_check() { [[ $1 =~ '^[A-Za-z0-9._:@][A-Za-z0-9._:@-]*$' ]] }
+
 # Reads the target list. VMQ_HOST[name] = Mac, VMQ_ROLES[name] = roles (space-separated), VMQ_OS[name] = the target's
 # operating system (`-` for none). read's last name takes all remaining columns, so os must be named or the fourth column
 # would be appended to roles.
@@ -136,6 +140,7 @@ vmq_load_registry() {
   while IFS=$'\t' read -r name host roles os; do
     [[ -z $name || $name == \#* ]] && continue
     vmq_target_name_check $name || { vmq_tell "vmq: target $name in $VMQ_REGISTRY is skipped: $VMQ_NAME_WHY. Change that line in the file"; continue }
+    vmq_address_check "$host" || { vmq_tell "vmq: target $name in $VMQ_REGISTRY is skipped: its Mac address is not an ssh address (${(q+)host}). Change that line in the file"; continue }
     VMQ_HOST[$name]=$host VMQ_ROLES[$name]=${roles//,/ } VMQ_OS[$name]=${os:--}
   done < "$VMQ_REGISTRY"
 }
@@ -227,7 +232,10 @@ vmq_ssh_retry() {
 }
 # vmq_ssh's prepare function: picks the address again on every attempt (the first link may have gone down in between)
 vmq_ssh_cmd() { local id=$1; shift; vmq_ssh_opts $id || true; reply=(ssh -E "$VMQ_SSH_ERR" "${reply[@]}" $id "$@") }
-vmq_ssh() { vmq_ssh_retry "ssh $1" vmq_ssh_cmd "$@" }
+vmq_ssh() {
+  vmq_address_check "$1" || { print -u2 -r -- "vmq_ssh: not an ssh address: ${(q+)1}"; return 255 }
+  vmq_ssh_retry "ssh $1" vmq_ssh_cmd "$@"
+}
 
 # Targets with a role, by name: vmq_role_members <role> → reply. vmq_with_role <role> prints them, one per line.
 vmq_role_members() { local v; reply=(); for v in ${(ok)VMQ_HOST}; do vmq_has "${VMQ_ROLES[$v]}" $1 && reply+=($v); done; true }
